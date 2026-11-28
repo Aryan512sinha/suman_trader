@@ -30,6 +30,17 @@ class Bangle {
         'createdAt': createdAt.millisecondsSinceEpoch,
       };
 
+  Bangle copyWith({int? id, String? imagePath, int? quantity}) => Bangle(
+        id: id ?? this.id,
+        imagePath: imagePath ?? this.imagePath,
+        description: description,
+        color: color,
+        size: size,
+        unit: unit,
+        quantity: quantity ?? this.quantity,
+        createdAt: createdAt,
+      );
+
   factory Bangle.fromMap(Map<String, dynamic> m) => Bangle(
         id: m['id'] as int?,
         imagePath: m['imagePath'] as String,

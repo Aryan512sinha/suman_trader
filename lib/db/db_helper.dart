@@ -1,5 +1,7 @@
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
+
+import '../constants.dart';
 import '../models/bangle.dart';
 
 class DbHelper {
@@ -27,14 +29,65 @@ class DbHelper {
     return rows.map(Bangle.fromMap).toList();
   }
 
-  Future<void> insert(Bangle b) async =>
+  Future<List<String>> getDistinctColors() => _distinct('color');
+
+  Future<List<String>> getDistinctSizes() => _distinct('size');
+
+  Future<List<String>> _distinct(String column) async {
+    final rows = await (await db).query(
+      'bangles',
+      distinct: true,
+      columns: [column],
+      orderBy: '$column COLLATE NOCASE',
+    );
+    return rows
+        .map((row) => (row[column] as String?)?.trim() ?? '')
+        .where((value) => value.isNotEmpty)
+        .toList();
+  }
+
+  Future<int> insert(Bangle b) async =>
       (await db).insert('bangles', b.toMap()..remove('id'));
+
+  Future<bool> isEmpty() async {
+    final rows = await (await db).query('bangles', columns: ['id'], limit: 1);
+    return rows.isEmpty;
+  }
+
+  /// Debug-only synthetic stock for profiling list scrolling.
+  Future<void> seedDebugItems(int count) async {
+    final d = await db;
+    final batch = d.batch();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (var i = 0; i < count; i++) {
+      batch.insert('bangles', <String, Object?>{
+        'imagePath': '',
+        'description': 'Dummy item ${i + 1}',
+        'color': kColors[i % kColors.length],
+        'size': kSizes[i % kSizes.length],
+        'unit': kUnits[i % kUnits.length],
+        'quantity': i % 17,
+        'createdAt': now - i,
+      });
+    }
+    await batch.commit(noResult: true);
+  }
 
   Future<void> update(Bangle b) async =>
       (await db).update('bangles', b.toMap(), where: 'id = ?', whereArgs: [b.id]);
 
   Future<void> setQuantity(int id, int qty) async => (await db)
       .update('bangles', {'quantity': qty}, where: 'id = ?', whereArgs: [id]);
+
+  /// Undo for a sale: puts back the quantity captured before selling.
+  Future<void> restoreQuantity(int id, int qty) => setQuantity(id, qty);
+
+  /// Undo for a delete: re-inserts the row with its original id and image path.
+  Future<void> restore(Bangle b) async => (await db).insert(
+        'bangles',
+        b.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
 
   Future<void> delete(int id) async =>
       (await db).delete('bangles', where: 'id = ?', whereArgs: [id]);

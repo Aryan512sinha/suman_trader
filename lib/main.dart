@@ -1,7 +1,12 @@
-import 'package:flutter/material.dart';
-import 'screens/home_screen.dart';
+import 'package:material_ui/material_ui.dart';
 
-void main() => runApp(const BangleApp());
+import 'screens/home_screen.dart';
+import 'theme/app_theme.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const BangleApp());
+}
 
 class BangleApp extends StatelessWidget {
   const BangleApp({super.key});
@@ -11,10 +16,9 @@ class BangleApp extends StatelessWidget {
     return MaterialApp(
       title: 'Bangle Stock',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: Colors.pink,
-        useMaterial3: true,
-      ),
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      themeMode: ThemeMode.system,
       home: const HomeScreen(),
     );
   }

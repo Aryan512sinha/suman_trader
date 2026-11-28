@@ -1,31 +1,176 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+import 'package:bangle_stock/constants.dart';
+import 'package:bangle_stock/main.dart';
+import 'package:bangle_stock/db/db_helper.dart';
+import 'package:bangle_stock/models/bangle.dart';
+import 'package:bangle_stock/utils/custom_options.dart';
+import 'package:bangle_stock/utils/stock_filters.dart';
+import 'package:bangle_stock/widgets/sell_sheet.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-import 'package:bangle_stock/main.dart';
+List<Bangle> _seedItems() => [
+      Bangle(
+        imagePath: 'red.jpg',
+        description: 'Red set',
+        color: 'Red',
+        size: kSizes.first,
+        unit: kUnits.first,
+        quantity: 12,
+        createdAt: DateTime(2026, 1, 1),
+      ),
+      Bangle(
+        imagePath: 'blue.jpg',
+        description: 'Blue set',
+        color: 'Blue',
+        size: kSizes[1],
+        unit: kUnits.last,
+        quantity: 3,
+        createdAt: DateTime(2026, 1, 2),
+      ),
+      Bangle(
+        imagePath: 'gold.jpg',
+        description: 'Gold packet',
+        color: 'Gold',
+        size: kSizes.last,
+        unit: kUnits.first,
+        quantity: 0,
+        createdAt: DateTime(2026, 1, 3),
+      ),
+    ];
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    main();
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    final path = p.join(await getDatabasesPath(), 'bangles.db');
+    await databaseFactory.deleteDatabase(path);
+  });
+
+  setUp(() async {
+    final db = await DbHelper.instance.db;
+    await db.delete('bangles');
+    for (final item in _seedItems()) {
+      await DbHelper.instance.insert(item);
+    }
+  });
+
+  test('selling reduces stock by the sold quantity', () async {
+    final items = await DbHelper.instance.getAll();
+    final item = items.firstWhere((b) => b.description == 'Red set');
+
+    final sold = await commitSale(
+      id: item.id!,
+      available: item.quantity,
+      input: '4',
+    );
+
+    expect(sold, 4);
+    final after = await DbHelper.instance.getAll();
+    expect(
+      after.firstWhere((b) => b.id == item.id).quantity,
+      item.quantity - 4,
+    );
+  });
+
+  test('selling more than available is blocked and leaves stock unchanged', () async {
+    final items = await DbHelper.instance.getAll();
+    final item = items.firstWhere((b) => b.description == 'Blue set');
+
+    expect(
+      validateSellQuantity('${item.quantity + 1}', item.quantity),
+      'Only ${item.quantity} available',
+    );
+    final sold = await commitSale(
+      id: item.id!,
+      available: item.quantity,
+      input: '${item.quantity + 1}',
+    );
+
+    expect(sold, isNull);
+    final after = await DbHelper.instance.getAll();
+    expect(after.firstWhere((b) => b.id == item.id).quantity, item.quantity);
+  });
+
+  testWidgets('home renders at 1.3x text scale without overflow', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(() {
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      tester.binding.setSurfaceSize(null);
+    });
+
+    await tester.pumpWidget(const BangleApp());
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    expect(tester.takeException(), isNull);
+    expect(find.text('Bangle Stock'), findsWidgets);
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+  test('search and colour/size filters return the expected items', () async {
+    final items = await DbHelper.instance.getAll();
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    final bySearch = filterBangles(
+      items,
+      search: 'gold',
+      color: 'All',
+      size: 'All',
+    );
+    expect(bySearch, hasLength(1));
+    expect(bySearch.single.description, 'Gold packet');
+
+    final byFilter = filterBangles(
+      items,
+      search: '',
+      color: 'Blue',
+      size: kSizes[1],
+    );
+    expect(byFilter, hasLength(1));
+    expect(byFilter.single.description, 'Blue set');
+
+    final none = filterBangles(
+      items,
+      search: 'silver',
+      color: 'All',
+      size: 'All',
+    );
+    expect(none, isEmpty);
+  });
+
+  test('custom values are trimmed, de-duplicated and case-insensitive', () {
+    expect(normalizeCustomColor('  dusty   rose '), 'Dusty Rose');
+    expect(normalizeCustomSize("  2'10  "), "2'10");
+    expect(
+      buildOptions(['Red'], [' red ', '', 'Teal', 'teal', 'TEAL', 'Dusty Rose']),
+      ['Red', 'Teal', 'Dusty Rose'],
+    );
+    expect(sameOption('Teal', ' teal '), isTrue);
+    expect(isCustomOption('Teal', kColors), isTrue);
+    expect(isCustomOption('RED', kColors), isFalse);
+  });
+
+  test('custom colour and size persist and appear in distinct options', () async {
+    await DbHelper.instance.insert(
+      Bangle(
+        imagePath: '',
+        description: 'Custom set',
+        color: 'Dusty Rose',
+        size: "2'10",
+        unit: kUnits.first,
+        quantity: 4,
+        createdAt: DateTime(2026, 2, 1),
+      ),
+    );
+
+    expect(await DbHelper.instance.getDistinctColors(), contains('Dusty Rose'));
+    expect(await DbHelper.instance.getDistinctSizes(), contains("2'10"));
+    final rows = await DbHelper.instance.getAll();
+    expect(
+      rows.firstWhere((b) => b.description == 'Custom set').color,
+      'Dusty Rose',
+    );
   });
 }

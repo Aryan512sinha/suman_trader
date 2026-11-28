@@ -1,14 +1,22 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+
 import '../constants.dart';
 import '../db/db_helper.dart';
 import '../models/bangle.dart';
+import '../utils/custom_options.dart';
+import '../utils/image_store.dart';
+import '../widgets/bangle_image.dart';
+import '../widgets/color_dot.dart';
 
 class AddEditScreen extends StatefulWidget {
   final Bangle? bangle; // null = add new
+
   const AddEditScreen({super.key, this.bangle});
 
   @override
@@ -16,174 +24,713 @@ class AddEditScreen extends StatefulWidget {
 }
 
 class _AddEditScreenState extends State<AddEditScreen> {
+  static const double _photoHeight = 208; // ~16:9 on a phone
+
+  final _formKey = GlobalKey<FormState>();
   final _desc = TextEditingController();
-  final _qty = TextEditingController(text: '1');
-  String? _imagePath;
-  String _color = kColors.first;
-  String _size = kSizes.first;
-  String _unit = kUnits.first;
+  final _qtyController = TextEditingController(text: '1');
+  final _customInput = TextEditingController();
+  final _customFocus = FocusNode();
+  final _picker = ImagePicker();
+
+  late final ValueNotifier<String> _color;
+  late final ValueNotifier<String> _size;
+  late final ValueNotifier<String> _unit;
+  late final ValueNotifier<String> _qtyText;
+  late final ValueNotifier<String?> _imagePath;
+
+  List<String> _savedColors = [];
+  List<String> _savedSizes = [];
+  final List<String> _extraColors = [];
+  final List<String> _extraSizes = [];
+  String? _editingOption; // 'color' | 'size'
+  String? _imageError;
+  String? _customError;
+  String _initialSignature = '';
+  bool _saving = false;
+  bool _popCommitted = false;
+
+  int get _qtyValue => int.tryParse(_qtyText.value) ?? 0;
+
+  String get _signature =>
+      '${_imagePath.value ?? ''}|${_desc.text}|${_qtyText.value}|'
+      '${_color.value}|${_size.value}|${_unit.value}';
+
+  bool get _dirty => !_saving && _signature != _initialSignature;
+
+  Object get _heroTag => 'bangle-image-${widget.bangle?.id ?? 'new'}';
+
+  List<String> get _colors => buildOptions(kColors, [
+        ..._savedColors,
+        ..._extraColors,
+        if (_color.value.isNotEmpty) _color.value,
+      ]);
+
+  List<String> get _sizes => buildOptions(kSizes, [
+        ..._savedSizes,
+        ..._extraSizes,
+        if (_size.value.isNotEmpty) _size.value,
+      ]);
+
+  List<String> get _units => <String>{
+        ...kUnits,
+        if (_unit.value.isNotEmpty) _unit.value,
+      }.toList();
 
   @override
   void initState() {
     super.initState();
     final b = widget.bangle;
-    if (b != null) {
-      _imagePath = b.imagePath;
-      _desc.text = b.description;
-      _qty.text = b.quantity.toString();
-      _color = b.color;
-      _size = b.size;
-      _unit = b.unit;
+    _color = ValueNotifier<String>(b?.color ?? kColors.first);
+    _size = ValueNotifier<String>(b?.size ?? kSizes.first);
+    _unit = ValueNotifier<String>(b?.unit ?? kUnits.first);
+    _imagePath = ValueNotifier<String?>(b?.imagePath);
+    _desc.text = b?.description ?? '';
+    _qtyController.text = b?.quantity.toString() ?? '1';
+    _qtyText = ValueNotifier<String>(_qtyController.text);
+    _initialSignature = _signature;
+    _qtyController.addListener(_syncQty);
+    _loadOptions();
+  }
+
+  @override
+  void dispose() {
+    _qtyController.removeListener(_syncQty);
+    _desc.dispose();
+    _qtyController.dispose();
+    _customInput.dispose();
+    _customFocus.dispose();
+    _color.dispose();
+    _size.dispose();
+    _unit.dispose();
+    _qtyText.dispose();
+    _imagePath.dispose();
+    super.dispose();
+  }
+
+  void _syncQty() {
+    if (_qtyText.value != _qtyController.text) {
+      _qtyText.value = _qtyController.text;
     }
   }
 
-  int get _qtyValue => int.tryParse(_qty.text) ?? 0;
-
   void _changeQty(int delta) {
-    final v = (_qtyValue + delta).clamp(0, 99999);
-    setState(() => _qty.text = v.toString());
+    final value = (_qtyValue + delta).clamp(0, 99999);
+    _qtyController.text = value.toString();
+  }
+
+  Future<void> _loadOptions() async {
+    final colors = await DbHelper.instance.getDistinctColors();
+    final sizes = await DbHelper.instance.getDistinctSizes();
+    if (!mounted) return;
+    setState(() {
+      _savedColors = colors;
+      _savedSizes = sizes;
+    });
+  }
+
+  void _startCustom(String kind) {
+    if (_editingOption == kind) {
+      _closeCustom();
+      return;
+    }
+    setState(() {
+      _editingOption = kind;
+      _customError = null;
+      _customInput.clear();
+    });
+    _customFocus.requestFocus();
+  }
+
+  void _closeCustom() {
+    setState(() {
+      _editingOption = null;
+      _customError = null;
+      _customInput.clear();
+    });
+    _customFocus.unfocus();
+  }
+
+  void _confirmCustom() {
+    final kind = _editingOption;
+    if (kind == null) return;
+    final isColor = kind == 'color';
+    final value = isColor
+        ? normalizeCustomColor(_customInput.text)
+        : normalizeCustomSize(_customInput.text);
+    if (value.isEmpty) {
+      setState(() => _customError = 'Enter a value');
+      return;
+    }
+
+    final options = isColor ? _colors : _sizes;
+    final existing =
+        options.firstWhere((v) => sameOption(v, value), orElse: () => '');
+    if (existing.isNotEmpty) {
+      // Duplicate: select the existing chip instead of adding another one.
+      if (isColor) {
+        _color.value = existing;
+      } else {
+        _size.value = existing;
+      }
+      _closeCustom();
+      return;
+    }
+
+    setState(() {
+      if (isColor) {
+        _extraColors.add(value);
+        _color.value = value;
+      } else {
+        _extraSizes.add(value);
+        _size.value = value;
+      }
+      _editingOption = null;
+      _customError = null;
+      _customInput.clear();
+    });
+    _customFocus.unfocus();
+  }
+
+  void _removeSuggestion(String kind, String value) {
+    final saved = kind == 'color' ? _savedColors : _savedSizes;
+    if (saved.any((v) => sameOption(v, value))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('In use by stock; option kept')),
+      );
+      return;
+    }
+    setState(() {
+      if (kind == 'color') {
+        _extraColors.removeWhere((v) => sameOption(v, value));
+      } else {
+        _extraSizes.removeWhere((v) => sameOption(v, value));
+      }
+    });
   }
 
   Future<void> _pickImage(ImageSource source) async {
-    final x = await ImagePicker().pickImage(source: source, imageQuality: 70, maxWidth: 1200);
-    if (x == null) return;
-    // copy into app storage so the photo is never lost
-    final dir = await getApplicationDocumentsDirectory();
-    final saved = await File(x.path)
-        .copy(p.join(dir.path, '${DateTime.now().millisecondsSinceEpoch}.jpg'));
-    setState(() => _imagePath = saved.path);
+    try {
+      final x = await _picker.pickImage(
+        source: source,
+        imageQuality: 70,
+        maxWidth: 1024,
+      );
+      if (x == null) return;
+      final dir = await getApplicationDocumentsDirectory();
+      final saved = await File(x.path)
+          .copy(p.join(dir.path, '${DateTime.now().millisecondsSinceEpoch}.jpg'));
+      await createThumbnail(saved.path);
+      _imagePath.value = saved.path;
+      if (mounted) setState(() => _imageError = null);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open the camera or gallery')),
+        );
+      }
+    }
   }
 
   void _showPickerSheet() {
     showModalBottomSheet(
       context: context,
       builder: (_) => SafeArea(
-        child: Wrap(children: [
-          ListTile(
-            leading: const Icon(Icons.camera_alt),
-            title: const Text('Take photo'),
-            onTap: () { Navigator.pop(context); _pickImage(ImageSource.camera); },
-          ),
-          ListTile(
-            leading: const Icon(Icons.photo_library),
-            title: const Text('Choose from gallery'),
-            onTap: () { Navigator.pop(context); _pickImage(ImageSource.gallery); },
-          ),
-        ]),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              minTileHeight: 56,
+              leading: const Icon(Icons.camera_alt),
+              title: const Text('Take photo'),
+              onTap: () {
+                Navigator.pop(context);
+                _pickImage(ImageSource.camera);
+              },
+            ),
+            ListTile(
+              minTileHeight: 56,
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from gallery'),
+              onTap: () {
+                Navigator.pop(context);
+                _pickImage(ImageSource.gallery);
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
 
   Future<void> _save() async {
-    if (_imagePath == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Please add a photo')));
+    if (!_formKey.currentState!.validate()) return;
+    final path = _imagePath.value;
+    if (path == null) {
+      setState(() => _imageError = 'Add a photo of the bangles');
       return;
     }
-    if (_qtyValue <= 0) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Quantity must be at least 1')));
-      return;
-    }
+
+    setState(() => _saving = true);
     final b = Bangle(
       id: widget.bangle?.id,
-      imagePath: _imagePath!,
+      imagePath: path,
       description: _desc.text.trim(),
-      color: _color,
-      size: _size,
-      unit: _unit,
+      color: _color.value,
+      size: _size.value,
+      unit: _unit.value,
       quantity: _qtyValue,
       createdAt: widget.bangle?.createdAt,
     );
+
+    late final Bangle saved;
     if (widget.bangle == null) {
-      await DbHelper.instance.insert(b);
+      saved = b.copyWith(id: await DbHelper.instance.insert(b));
     } else {
       await DbHelper.instance.update(b);
+      final oldPath = widget.bangle!.imagePath;
+      if (oldPath != path) await deleteImageFiles(oldPath);
+      saved = b;
     }
-    if (mounted) Navigator.pop(context, true);
+    _commitPop(saved);
   }
 
-  Widget _dropdown(String label, String value, List<String> items, ValueChanged<String> onChanged) {
-    return DropdownButtonFormField<String>(
-      value: value,
-      decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
-      items: items.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-      onChanged: (v) => onChanged(v!),
+  void _commitPop([Bangle? result]) {
+    _popCommitted = true;
+    if (mounted) Navigator.pop(context, result);
+  }
+
+  Future<bool> _confirmDiscard() async {
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Discard changes?'),
+        content: const Text('Your edits to this item will be lost.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep editing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
     );
+    return discard ?? false;
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.bangle == null ? 'Add Bangles' : 'Edit Bangles')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          GestureDetector(
-            onTap: _showPickerSheet,
-            child: Container(
-              height: 220,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade200,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: _imagePath == null
-                  ? const Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
+    final theme = Theme.of(context);
+    return PopScope<bool>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop || _popCommitted) return;
+        if (_dirty && await _confirmDiscard()) {
+          _commitPop();
+        } else if (!_dirty) {
+          _commitPop();
+        }
+      },
+      child: Scaffold(
+        resizeToAvoidBottomInset: false,
+        appBar: AppBar(
+          title: Text(widget.bangle == null ? 'Add Stock' : 'Edit Stock'),
+        ),
+        body: Form(
+          key: _formKey,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          child: Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  physics: const ClampingScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                  children: [
+                    _PhotoField(
+                      path: _imagePath,
+                      heroTag: _heroTag,
+                      height: _photoHeight,
+                      error: _imageError,
+                      onTap: _showPickerSheet,
+                    ),
+                    const SizedBox(height: 20),
+                    _section(
+                      context: context,
+                      title: 'Details',
                       children: [
-                        Icon(Icons.add_a_photo, size: 48),
-                        SizedBox(height: 8),
-                        Text('Tap to add photo'),
+                        Text('Colour', style: theme.textTheme.bodySmall),
+                        const SizedBox(height: 8),
+                        _OptionChips(
+                          value: _color,
+                          options: _colors,
+                          presets: kColors,
+                          showDots: true,
+                          onCustom: () => _startCustom('color'),
+                          onRemove: (v) => _removeSuggestion('color', v),
+                        ),
+                        if (_editingOption == 'color') _customField('color'),
+                        const SizedBox(height: 20),
+                        Text('Size', style: theme.textTheme.bodySmall),
+                        const SizedBox(height: 8),
+                        _OptionChips(
+                          value: _size,
+                          options: _sizes,
+                          presets: kSizes,
+                          onCustom: () => _startCustom('size'),
+                          onRemove: (v) => _removeSuggestion('size', v),
+                        ),
+                        if (_editingOption == 'size') _customField('size'),
+                        const SizedBox(height: 20),
+                        Text('Unit', style: theme.textTheme.bodySmall),
+                        const SizedBox(height: 8),
+                        _OptionChips(value: _unit, options: _units, presets: kUnits),
                       ],
-                    )
-                  : Image.file(File(_imagePath!), fit: BoxFit.cover, width: double.infinity),
-            ),
-          ),
-          const SizedBox(height: 16),
-          _dropdown('Colour', _color, kColors, (v) => setState(() => _color = v)),
-          const SizedBox(height: 12),
-          _dropdown('Size', _size, kSizes, (v) => setState(() => _size = v)),
-          const SizedBox(height: 12),
-          Row(children: [
-            Expanded(
-              flex: 2,
-              child: _dropdown('Unit', _unit, kUnits, (v) => setState(() => _unit = v)),
-            ),
-            const SizedBox(width: 12),
-            IconButton.filledTonal(onPressed: () => _changeQty(-1), icon: const Icon(Icons.remove)),
-            SizedBox(
-              width: 70,
-              child: TextField(
-                controller: _qty,
-                keyboardType: TextInputType.number,
-                textAlign: TextAlign.center,
-                decoration: const InputDecoration(labelText: 'Qty', border: OutlineInputBorder()),
-                onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 16),
+                    _section(
+                      context: context,
+                      title: 'Stock',
+                      children: [
+                        Text('Quantity', style: theme.textTheme.bodySmall),
+                        const SizedBox(height: 8),
+                        _QuantityField(
+                          controller: _qtyController,
+                          value: _qtyText,
+                          onStep: _changeQty,
+                        ),
+                        const SizedBox(height: 20),
+                        _NotesField(controller: _desc),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-            IconButton.filledTonal(onPressed: () => _changeQty(1), icon: const Icon(Icons.add)),
-          ]),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _desc,
-            maxLines: 3,
-            decoration: const InputDecoration(
-              labelText: 'Description (design, price, notes...)',
-              border: OutlineInputBorder(),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  8,
+                  16,
+                  16 + MediaQuery.viewInsetsOf(context).bottom,
+                ),
+                child: FilledButton.icon(
+                  onPressed: _saving ? null : _save,
+                  icon: const Icon(Icons.save_outlined),
+                  label: const Text('Save'),
+                  style:
+                      FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _customField(String kind) {
+    final isColor = kind == 'color';
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _customInput,
+              focusNode: _customFocus,
+              autofocus: true,
+              textInputAction: TextInputAction.done,
+              maxLength: isColor ? kMaxColorLength : kMaxSizeLength,
+              inputFormatters: isColor
+                  ? null
+                  : [FilteringTextInputFormatter.allow(RegExp(r"[A-Za-z0-9']"))],
+              decoration: InputDecoration(
+                hintText: isColor ? 'e.g. Dusty Rose' : "e.g. 2'10",
+                counterText: '',
+                errorText: _customError,
+              ),
+              onSubmitted: (_) => _confirmCustom(),
             ),
           ),
-          const SizedBox(height: 20),
-          FilledButton.icon(
-            onPressed: _save,
-            icon: const Icon(Icons.save),
-            label: const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
-              child: Text('Save'),
-            ),
+          const SizedBox(width: 8),
+          FilledButton(
+            onPressed: _confirmCustom,
+            style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
+            child: const Text('Add'),
           ),
         ],
       ),
     );
   }
+}
+
+class _PhotoField extends StatelessWidget {
+  const _PhotoField({
+    required this.path,
+    required this.heroTag,
+    required this.height,
+    required this.error,
+    required this.onTap,
+  });
+
+  final ValueNotifier<String?> path;
+  final Object heroTag;
+  final double height;
+  final String? error;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          button: true,
+          label: 'Add or change bangle photo',
+          child: Hero(
+            tag: heroTag,
+            child: GestureDetector(
+              onTap: onTap,
+              child: ValueListenableBuilder<String?>(
+                valueListenable: path,
+                builder: (context, value, _) => ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    height: height,
+                    width: double.infinity,
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    child: value == null
+                        ? Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.add_a_photo_outlined,
+                                size: 52,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(height: 12),
+                              Text('Add photo', style: theme.textTheme.titleMedium),
+                            ],
+                          )
+                        : BangleImage(
+                            path: value,
+                            width: double.infinity,
+                            height: height,
+                            semanticLabel: 'Selected bangle photo',
+                          ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (error != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            error!,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _OptionChips extends StatelessWidget {
+  const _OptionChips({
+    required this.value,
+    required this.options,
+    required this.presets,
+    this.showDots = false,
+    this.onCustom,
+    this.onRemove,
+  });
+
+  final ValueNotifier<String> value;
+  final List<String> options;
+  final List<String> presets;
+  final bool showDots;
+  final VoidCallback? onCustom;
+  final ValueChanged<String>? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String>(
+      valueListenable: value,
+      builder: (context, selected, _) => Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final option in options)
+            _optionChip(
+              context: context,
+              label: option,
+              selected: selected == option,
+              avatar:
+                  showDots ? ColorDot(color: option, size: 10) : null,
+              onSelected: () => value.value = option,
+              onLongPress: onRemove != null && isCustomOption(option, presets)
+                  ? () => onRemove!(option)
+                  : null,
+            ),
+          if (onCustom != null)
+            _optionChip(
+              context: context,
+              label: 'Other +',
+              selected: false,
+              avatar: const Icon(Icons.add, size: 14),
+              onSelected: onCustom!,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuantityField extends StatelessWidget {
+  const _QuantityField({
+    required this.controller,
+    required this.value,
+    required this.onStep,
+  });
+
+  final TextEditingController controller;
+  final ValueNotifier<String> value;
+  final ValueChanged<int> onStep;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String>(
+      valueListenable: value,
+      builder: (context, text, _) {
+        final qty = int.tryParse(text) ?? 0;
+        return Row(
+          children: [
+            IconButton.filledTonal(
+              tooltip: 'Decrease quantity',
+              onPressed: qty > 0 ? () => onStep(-1) : null,
+              icon: const Icon(Icons.remove),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextFormField(
+                controller: controller,
+                textAlign: TextAlign.center,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: const InputDecoration(hintText: 'Quantity'),
+                validator: _validateQuantity,
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filledTonal(
+              tooltip: 'Increase quantity',
+              onPressed: () => onStep(1),
+              icon: const Icon(Icons.add),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _NotesField extends StatelessWidget {
+  const _NotesField({required this.controller});
+
+  final TextEditingController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextFormField(
+      controller: controller,
+      maxLines: 3,
+      keyboardType: TextInputType.text,
+      textInputAction: TextInputAction.done,
+      decoration: const InputDecoration(
+        hintText: 'Design, price or notes (optional)',
+      ),
+    );
+  }
+}
+
+String? _validateQuantity(String? value) {
+  final qty = int.tryParse(value?.trim() ?? '');
+  if (qty == null) return 'Enter a quantity';
+  if (qty < 1) return 'Quantity must be at least 1';
+  if (qty > 99999) return 'Quantity is too large';
+  return null;
+}
+
+Widget _optionChip({
+  required BuildContext context,
+  required String label,
+  required bool selected,
+  required VoidCallback onSelected,
+  Widget? avatar,
+  VoidCallback? onLongPress,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final baseStyle = Theme.of(context).textTheme.labelLarge ?? const TextStyle();
+  Widget chip = ChoiceChip(
+    avatar: avatar,
+    label: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 150),
+      child: Text(
+        label,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle.copyWith(
+          color: selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ),
+      ),
+    ),
+    selected: selected,
+    showCheckmark: true,
+    checkmarkColor: scheme.onPrimaryContainer,
+    side: BorderSide(
+      color: selected ? scheme.primary : scheme.outlineVariant,
+      width: 1,
+    ),
+    backgroundColor: scheme.surfaceContainerHighest,
+    selectedColor: scheme.primaryContainer,
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+    labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+    // Compact visual size, but keep a 48px hit target.
+    visualDensity: const VisualDensity(horizontal: -2, vertical: 0),
+    materialTapTargetSize: MaterialTapTargetSize.padded,
+    onSelected: (_) => onSelected(),
+  );
+  if (onLongPress != null) {
+    chip = GestureDetector(onLongPress: onLongPress, child: chip);
+  }
+  return chip;
+}
+
+Widget _section({
+  required BuildContext context,
+  required String title,
+  required List<Widget> children,
+}) {
+  return Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 16),
+          ...children,
+        ],
+      ),
+    ),
+  );
 }

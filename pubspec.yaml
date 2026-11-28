@@ -13,12 +13,46 @@ dependencies:
   path_provider: ^2.1.4
   path: ^1.9.0
   image_picker: ^1.1.2
+  image: ^4.13.1
+  flutter_slidable: ^5.2.0
+  animations: ^3.0.0
+  shimmer: ^4.0.0
+  photo_view: ^0.15.0
   material_ui: ^1.11.1
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
+  flutter_launcher_icons: ^0.14.4
+  flutter_native_splash: ^2.4.8
+  sqflite_common_ffi: ^2.4.7
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: Poppins
+      fonts:
+        - asset: assets/fonts/Poppins-Regular.ttf
+        - asset: assets/fonts/Poppins-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Poppins-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Poppins-Bold.ttf
+          weight: 700
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  remove_alpha_ios: true
+  image_path: assets/branding/app_icon.png
+  min_sdk_version: 21
+
+flutter_native_splash:
+  color: "#8E2A3C"
+  color_dark: "#2B2326"
+  image: assets/branding/splash_logo.png
+  image_dark: assets/branding/splash_logo.png
+  android: true
+  ios: true
+  web: false
