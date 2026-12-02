@@ -1,9 +1,13 @@
-# Bangle Stock
+# Suman Traders – Bangles Wholesale & Retail
 
 A local-first Flutter app for managing bangle wholesale stock on-device.
 
 ## Features
 
+- Splash screen with ST winged emblem and brand gradient (2s auto-advance)
+- Login screen with Admin / Staff segmented toggle
+  - Admin: Username + Password (Show/Hide), "Login as Admin", "Forgot password?"
+  - Staff: "Continue as Staff" enters the stock app directly (no password)
 - Add bangle stock items with photo, color, size, unit, quantity, and description
 - Capture a photo with camera or pick from gallery (`image_picker`), resized on the device
 - Store item images in the app documents directory for persistence
@@ -17,6 +21,7 @@ A local-first Flutter app for managing bangle wholesale stock on-device.
 - Summary of item count, total quantity and low-stock count
 - Pull-to-refresh, loading shimmer and staggered fade-in
 - Material 3 light/dark themes with bundled Poppins font (works fully offline)
+- Serif headings (Playfair Display) for brand titles
 - Local persistence using SQLite (`sqflite`); schema unchanged
 
 ## Tech Stack
@@ -28,6 +33,7 @@ A local-first Flutter app for managing bangle wholesale stock on-device.
 - `flutter_slidable`, `animations`, `shimmer`, `photo_view` for UI
 - `flutter_launcher_icons` + `flutter_native_splash` for branding
 - Offline Poppins font files in `assets/fonts/`
+- Playfair Display serif font for headings (declared in pubspec; TTF to be added to `assets/fonts/`)
 
 ## Project Structure
 
@@ -39,12 +45,20 @@ lib/
   db/db_helper.dart                 # SQLite CRUD, sale/undo restore helpers
   theme/
     app_theme.dart                  # Material 3 light/dark theme and global styles
+    app_colors.dart                 # Central brand palette (dark green, gold, cream, beige)
     shared_axis_page_transitions.dart
+  state/
+    stock_store.dart                # In-memory stock store and StockSummary
   utils/
     stock_filters.dart              # Search/filter logic used by the UI and tests
+    custom_options.dart             # Preset + custom colour/size options (normalize, dedupe)
+    image_store.dart                # Thumbnail generation and image file helpers
   screens/
     home_screen.dart                # Stock list/grid, search, filters, swipe actions
     add_edit_screen.dart            # Add/edit form with photo header and validation
+    auth/
+      splash_screen.dart            # Brand splash: gradient, ST emblem, serif title
+      login_screen.dart             # Admin/Staff login with segmented toggle
   widgets/
     bangle_image.dart               # Shared photo, placeholder, Hero and semantics
     bangle_card.dart                # Compact/grid stock card
@@ -54,12 +68,14 @@ lib/
     empty_state.dart                # No-data / no-results states
     shimmer_card.dart               # Loading skeleton
     photo_viewer.dart               # Full-screen zoomable photo
+    st_logo.dart                    # Winged "ST" emblem (CustomPainter)
 assets/
   branding/app_icon.png
   branding/splash_logo.png
   fonts/Poppins-*.ttf
+  fonts/PlayfairDisplay-*.ttf     # serif heading font (to be added)
 test/
-  widget_test.dart                  # Sale, over-sale and search/filter tests
+  widget_test.dart                  # Sale, over-sale, search/filter and custom-option tests
 ```
 
 ## Getting Started

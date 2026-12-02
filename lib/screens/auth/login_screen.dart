@@ -1,0 +1,366 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../theme/app_theme.dart';
+import '../../widgets/st_logo.dart';
+import '../../widgets/auth_text_field.dart';
+import '../../widgets/recovery_code_dialog.dart';
+import '../../state/auth_session.dart';
+import '../../services/admin_auth_service.dart';
+import '../../screens/staff/home_screen.dart';
+import '../../screens/admin/admin_home_screen.dart';
+import '../../screens/admin/forgot_password_screen.dart';
+
+class LoginScreen extends StatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final _auth = AdminAuthService();
+
+  bool _isAdmin = true;
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
+
+  bool _checking = true;
+  bool _adminExists = false;
+
+  final _usernameController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _confirmController = TextEditingController();
+
+  String? _usernameError;
+  String? _passwordError;
+  String? _confirmError;
+  String? _formError;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveAdmin();
+  }
+
+  @override
+  void dispose() {
+    _usernameController.dispose();
+    _passwordController.dispose();
+    _confirmController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _resolveAdmin() async {
+    final exists = await _auth.adminExists();
+    if (!mounted) return;
+    setState(() {
+      _adminExists = exists;
+      _checking = false;
+    });
+  }
+
+  void _switchRole(bool isAdmin) {
+    setState(() {
+      _isAdmin = isAdmin;
+      _clearErrors();
+    });
+  }
+
+  void _clearErrors() {
+    _usernameError = null;
+    _passwordError = null;
+    _confirmError = null;
+    _formError = null;
+  }
+
+  Future<void> _submitAdmin() async {
+    setState(_clearErrors);
+    final username = _usernameController.text.trim();
+    final password = _passwordController.text;
+
+    if (!_adminExists) {
+      _createAdmin(username, password);
+      return;
+    }
+    await _login(username, password);
+  }
+
+  void _createAdmin(String username, String password) {
+    final confirm = _confirmController.text;
+    setState(() {
+      _usernameError = AdminAuthService.validateUsername(username);
+      _passwordError = AdminAuthService.validatePassword(password);
+      _confirmError = AdminAuthService.validateConfirmation(password, confirm);
+    });
+    if (_usernameError != null ||
+        _passwordError != null ||
+        _confirmError != null) {
+      return;
+    }
+
+    () async {
+      try {
+        final recoveryCode =
+            await _auth.createAdmin(username: username, password: password);
+        if (!mounted) return;
+        await showRecoveryCodeDialog(context, code: recoveryCode);
+        if (!mounted) return;
+        _goAdminHome();
+      } on AdminAuthException catch (e) {
+        if (mounted) setState(() => _formError = e.message);
+      }
+    }();
+  }
+
+  Future<void> _login(String username, String password) async {
+    setState(() {
+      _usernameError = username.isEmpty ? 'Enter your username' : null;
+      _passwordError = password.isEmpty ? 'Enter your password' : null;
+    });
+    if (_usernameError != null || _passwordError != null) return;
+
+    final outcome = await _auth.login(username: username, password: password);
+    if (!mounted) return;
+    switch (outcome) {
+      case LoginOutcome.success:
+        _goAdminHome();
+      case LoginOutcome.locked:
+        setState(() => _formError =
+            'Too many attempts. Try again in ${_auth.lockSecondsRemaining}s.');
+      case LoginOutcome.invalidCredentials:
+        setState(() => _formError =
+            'Incorrect username or password. ${_auth.remainingAttempts} attempts left.');
+    }
+  }
+
+  void _goAdminHome() {
+    AuthSession.instance.login(AppRole.admin);
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const AdminHomeScreen()),
+    );
+  }
+
+  void _continueAsStaff() {
+    AuthSession.instance.login(AppRole.staff);
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const HomeScreen()),
+    );
+  }
+
+  Widget _segmentToggle() {
+    return SizedBox(
+      height: 48,
+      child: SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment<bool>(
+            value: true,
+            label: Text('Admin'),
+            icon: Icon(Icons.admin_panel_settings_outlined),
+          ),
+          ButtonSegment<bool>(
+            value: false,
+            label: Text('Staff'),
+            icon: Icon(Icons.person_outline),
+          ),
+        ],
+        selected: {_isAdmin},
+        onSelectionChanged: (selection) => _switchRole(selection.first),
+        style: SegmentedButton.styleFrom(
+          shape: const StadiumBorder(),
+          selectedBackgroundColor: AppColors.darkGreen,
+          selectedForegroundColor: Colors.white,
+          backgroundColor: AppColors.authToggleBg,
+          foregroundColor: AppColors.darkGreen,
+          side: const BorderSide(color: AppColors.beigeBorder),
+          textStyle: const TextStyle(
+            fontWeight: FontWeight.w600,
+            color: AppColors.darkGreen,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _formErrorWidget() {
+    if (_formError == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Row(
+        children: [
+          const Icon(Icons.error_outline, color: AppColors.authError, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _formError!,
+              style: const TextStyle(color: AppColors.authError, fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _adminForm() {
+    if (_checking) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 32),
+        child: Center(
+          child: CircularProgressIndicator(color: AppColors.gold),
+        ),
+      );
+    }
+
+    final isSetup = !_adminExists;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AuthTextField(
+          label: 'Username',
+          controller: _usernameController,
+          errorText: _usernameError,
+        ),
+        const SizedBox(height: 16),
+        AuthTextField(
+          label: 'Password',
+          controller: _passwordController,
+          obscureText: _obscurePassword,
+          errorText: _passwordError,
+          suffixIcon: AuthVisibilityToggle(
+            obscure: _obscurePassword,
+            onToggle: () =>
+                setState(() => _obscurePassword = !_obscurePassword),
+          ),
+        ),
+        if (isSetup) ...[
+          const SizedBox(height: 16),
+          AuthTextField(
+            label: 'Confirm password',
+            controller: _confirmController,
+            obscureText: _obscureConfirm,
+            errorText: _confirmError,
+            suffixIcon: AuthVisibilityToggle(
+              obscure: _obscureConfirm,
+              onToggle: () =>
+                  setState(() => _obscureConfirm = !_obscureConfirm),
+            ),
+          ),
+        ] else ...[
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const ForgotPasswordScreen(),
+                ),
+              ),
+              child: const Text(
+                'Forgot password?',
+                style: TextStyle(
+                  color: AppColors.darkGreen,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ],
+        _formErrorWidget(),
+        const SizedBox(height: 20),
+        FilledButton(
+          onPressed: _submitAdmin,
+          style: FilledButton.styleFrom(
+            backgroundColor: AppColors.darkGreen,
+            foregroundColor: Colors.white,
+            minimumSize: const Size.fromHeight(52),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+          child: Text(
+            isSetup ? 'Create admin account' : 'Login as Admin',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _header() {
+    final topPadding = MediaQuery.paddingOf(context).top;
+    return Container(
+      width: double.infinity,
+      color: AppColors.darkGreen,
+      padding: EdgeInsets.only(
+        top: topPadding + 28,
+        bottom: 28,
+        left: 24,
+        right: 24,
+      ),
+      child: Column(
+        children: [
+          const StLogo(size: 100, color: AppColors.gold),
+          const SizedBox(height: 16),
+          Text(
+            'Welcome back',
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  color: Colors.white,
+                  letterSpacing: 0.8,
+                ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Lock auth UI to the light brand palette + light status bar icons,
+    // independent of the system dark mode.
+    return Theme(
+      data: AppTheme.light,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: Scaffold(
+          backgroundColor: AppColors.cream,
+          body: Column(
+            children: [
+              _header(),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _segmentToggle(),
+                      const SizedBox(height: 24),
+                      if (_isAdmin)
+                        _adminForm()
+                      else
+                        FilledButton(
+                          onPressed: _continueAsStaff,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.darkGreen,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size.fromHeight(52),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          child: const Text(
+                            'Continue as Staff',
+                            style: TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

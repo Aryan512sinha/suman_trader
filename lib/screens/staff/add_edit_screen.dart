@@ -6,13 +6,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-import '../constants.dart';
-import '../db/db_helper.dart';
-import '../models/bangle.dart';
-import '../utils/custom_options.dart';
-import '../utils/image_store.dart';
-import '../widgets/bangle_image.dart';
-import '../widgets/color_dot.dart';
+import '../../constants.dart';
+import '../../db/db_helper.dart';
+import '../../models/bangle.dart';
+import '../../utils/custom_options.dart';
+import '../../utils/image_store.dart';
+import '../../widgets/bangle_image.dart';
+import '../../widgets/color_dot.dart';
 
 class AddEditScreen extends StatefulWidget {
   final Bangle? bangle; // null = add new

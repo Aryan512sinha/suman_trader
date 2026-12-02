@@ -1,23 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'app_colors.dart';
+export 'app_colors.dart';
 import 'shared_axis_page_transitions.dart';
 
-/// Brand colors. Kept in one place so widgets, cards and badges agree.
-abstract final class AppColors {
-  static const Color seed = Color(0xFF8E2A3C);
-  static const Color gold = Color(0xFFC9A24B);
-  static const Color cream = Color(0xFFFBF6F0);
-  static const Color card = Colors.white;
-  static const Color ink = Color(0xFF2B2326);
-  static const Color muted = Color(0xFF7A6A6E);
-  static const Color darkSurface = Color(0xFF1C1719);
-  static const Color darkMuted = Color(0xFFC9B7BC);
-  static const Color darkOutline = Color(0xFF4A3D41);
-
-  static const Color inStock = Color(0xFF2E7D5B);
-  static const Color lowStock = Color(0xFFE0A100);
-  static const Color outOfStock = Color(0xFFC0392B);
-}
+/// Serif font for headings. Declared in pubspec.yaml (Playfair Display TTF
+/// to be added to assets/fonts/); falls back to system serif if missing.
+const String _serif = 'PlayfairDisplay';
 
 abstract final class AppTheme {
   static ThemeData get light => _build(Brightness.light);
@@ -49,16 +38,18 @@ abstract final class AppTheme {
         )
         .copyWith(
           titleLarge: TextStyle(
-            fontFamily: 'Poppins',
+            fontFamily: _serif,
             fontSize: 22,
             fontWeight: FontWeight.w600,
             color: scheme.onSurface,
+            letterSpacing: 0.5,
           ),
           titleMedium: TextStyle(
-            fontFamily: 'Poppins',
+            fontFamily: _serif,
             fontSize: 16,
             fontWeight: FontWeight.w600,
             color: scheme.onSurface,
+            letterSpacing: 0.3,
           ),
           bodyMedium: TextStyle(
             fontFamily: 'Poppins',

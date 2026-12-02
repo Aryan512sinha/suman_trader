@@ -2,6 +2,8 @@ import 'package:bangle_stock/constants.dart';
 import 'package:bangle_stock/main.dart';
 import 'package:bangle_stock/db/db_helper.dart';
 import 'package:bangle_stock/models/bangle.dart';
+import 'package:bangle_stock/screens/auth/login_screen.dart';
+import 'package:bangle_stock/theme/app_theme.dart';
 import 'package:bangle_stock/utils/custom_options.dart';
 import 'package:bangle_stock/utils/stock_filters.dart';
 import 'package:bangle_stock/widgets/sell_sheet.dart';
@@ -45,7 +47,8 @@ void main() {
     TestWidgetsFlutterBinding.ensureInitialized();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
-    final path = p.join(await getDatabasesPath(), 'bangles.db');
+    DbHelper.dbName = 'widget_test.db';
+    final path = p.join(await getDatabasesPath(), DbHelper.dbName);
     await databaseFactory.deleteDatabase(path);
   });
 
@@ -107,7 +110,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(tester.takeException(), isNull);
-    expect(find.text('Bangle Stock'), findsWidgets);
+    expect(find.text('SUMAN TRADERS'), findsWidgets);
   });
 
   test('search and colour/size filters return the expected items', () async {
@@ -150,6 +153,34 @@ void main() {
     expect(sameOption('Teal', ' teal '), isTrue);
     expect(isCustomOption('Teal', kColors), isTrue);
     expect(isCustomOption('RED', kColors), isFalse);
+  });
+
+  testWidgets('login labels and inputs stay dark under ThemeMode.dark',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark,
+        darkTheme: AppTheme.dark,
+        themeMode: ThemeMode.dark,
+        home: const LoginScreen(),
+      ),
+    );
+
+    // Let the real-async adminExists() DB lookup complete, then rebuild.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 200)),
+    );
+    await tester.pump();
+
+    // The "Username" label must not be white (invisible on cream).
+    final label = tester.widget<Text>(find.text('Username').first);
+    expect(label.style?.color, isNot(Colors.white));
+    expect(label.style?.color, AppColors.authLabel);
+
+    // Typed input text must not be white either.
+    final field = tester.widget<TextField>(find.byType(TextField).first);
+    expect(field.style?.color, isNot(Colors.white));
+    expect(field.style?.color, AppColors.authInputText);
   });
 
   test('custom colour and size persist and appear in distinct options', () async {
