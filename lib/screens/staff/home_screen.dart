@@ -4,21 +4,23 @@ import 'package:flutter/services.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../constants.dart';
-import '../db/db_helper.dart';
-import '../models/bangle.dart';
-import '../state/stock_store.dart';
-import '../theme/app_theme.dart';
-import '../utils/custom_options.dart';
-import '../utils/image_store.dart';
-import '../utils/stock_filters.dart';
-import '../widgets/bangle_card.dart';
-import '../widgets/color_dot.dart';
-import '../widgets/empty_state.dart';
-import '../widgets/photo_viewer.dart';
-import '../widgets/sell_sheet.dart';
-import '../widgets/shimmer_card.dart';
+import '../../constants.dart';
+import '../../db/db_helper.dart';
+import '../../models/bangle.dart';
+import '../../state/stock_store.dart';
+import '../../theme/app_theme.dart';
+import '../../utils/custom_options.dart';
+import '../../utils/image_store.dart';
+import '../../utils/stock_filters.dart';
+import '../../widgets/bangle_card.dart';
+import '../../widgets/color_dot.dart';
+import '../../widgets/empty_state.dart';
+import '../../widgets/photo_viewer.dart';
+import '../../widgets/sell_sheet.dart';
+import '../../widgets/shimmer_card.dart';
+import '../../state/auth_session.dart';
 import 'add_edit_screen.dart';
+import '../auth/login_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -211,6 +213,16 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  void _logout() {
+    AuthSession.instance.logout();
+    if (mounted) {
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const LoginScreen()),
+        (route) => false,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final hasItems = _stock.items.value.isNotEmpty;
@@ -379,6 +391,16 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         const SizedBox(width: 4),
+        Semantics(
+          button: true,
+          label: 'Logout',
+          child: IconButton(
+            tooltip: 'Logout',
+            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+            onPressed: _logout,
+            icon: const Icon(Icons.logout),
+          ),
+        ),
       ],
     );
   }

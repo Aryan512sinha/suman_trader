@@ -1,6 +1,7 @@
 class Bangle {
   final int? id;
   final String imagePath;
+  final String type;
   final String description;
   final String color;
   final String size;
@@ -11,6 +12,7 @@ class Bangle {
   Bangle({
     this.id,
     required this.imagePath,
+    this.type = 'Others',
     required this.description,
     required this.color,
     required this.size,
@@ -22,6 +24,7 @@ class Bangle {
   Map<String, dynamic> toMap() => {
         'id': id,
         'imagePath': imagePath,
+        'type': type,
         'description': description,
         'color': color,
         'size': size,
@@ -33,6 +36,7 @@ class Bangle {
   Bangle copyWith({int? id, String? imagePath, int? quantity}) => Bangle(
         id: id ?? this.id,
         imagePath: imagePath ?? this.imagePath,
+        type: type,
         description: description,
         color: color,
         size: size,
@@ -44,6 +48,7 @@ class Bangle {
   factory Bangle.fromMap(Map<String, dynamic> m) => Bangle(
         id: m['id'] as int?,
         imagePath: m['imagePath'] as String,
+        type: m['type'] as String? ?? 'Others',
         description: m['description'] as String,
         color: m['color'] as String,
         size: m['size'] as String,

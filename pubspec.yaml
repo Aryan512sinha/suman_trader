@@ -1,5 +1,5 @@
 name: bangle_stock
-description: Bangle wholesale stock manager
+description: Suman Traders – Bangles Wholesale & Retail
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -19,6 +19,7 @@ dependencies:
   shimmer: ^4.0.0
   photo_view: ^0.15.0
   material_ui: ^1.11.1
+  crypto: ^3.0.8
 
 dev_dependencies:
   flutter_test:
@@ -30,6 +31,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/branding/logo.png
   fonts:
     - family: Poppins
       fonts:
@@ -49,8 +52,8 @@ flutter_launcher_icons:
   min_sdk_version: 21
 
 flutter_native_splash:
-  color: "#8E2A3C"
-  color_dark: "#2B2326"
+  color: "#0F4D3A"
+  color_dark: "#0B3B2C"
   image: assets/branding/splash_logo.png
   image_dark: assets/branding/splash_logo.png
   android: true

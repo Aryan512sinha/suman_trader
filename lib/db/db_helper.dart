@@ -9,19 +9,46 @@ class DbHelper {
   static final DbHelper instance = DbHelper._();
   Database? _db;
 
+  /// DB file name. Tests override this so parallel test files don't contend
+  /// for the same SQLite file.
+  static String dbName = 'bangles.db';
+
   Future<Database> get db async {
     _db ??= await openDatabase(
-      join(await getDatabasesPath(), 'bangles.db'),
-      version: 1,
-      onCreate: (d, v) => d.execute('''
-        CREATE TABLE bangles(
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          imagePath TEXT, description TEXT, color TEXT,
-          size TEXT, unit TEXT, quantity INTEGER, createdAt INTEGER
-        )'''),
+      join(await getDatabasesPath(), dbName),
+      version: 3,
+      onCreate: (d, v) async {
+        await d.execute('''
+          CREATE TABLE bangles(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            imagePath TEXT, type TEXT NOT NULL DEFAULT 'Others',
+            description TEXT, color TEXT,
+            size TEXT, unit TEXT, quantity INTEGER, createdAt INTEGER
+          )''');
+        await _createAdminTable(d);
+      },
+      onUpgrade: (d, oldVersion, newVersion) async {
+        // v2 adds the local admin account table; bangles is untouched.
+        if (oldVersion < 2) await _createAdminTable(d);
+        if (oldVersion < 3) {
+          await d.execute(
+            "ALTER TABLE bangles ADD COLUMN type TEXT NOT NULL DEFAULT 'Others'",
+          );
+        }
+      },
     );
     return _db!;
   }
+
+  static Future<void> _createAdminTable(Database d) => d.execute('''
+    CREATE TABLE IF NOT EXISTS admin_account(
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      username TEXT NOT NULL,
+      passwordHash TEXT NOT NULL,
+      salt TEXT NOT NULL,
+      recoveryHash TEXT NOT NULL,
+      recoverySalt TEXT NOT NULL
+    )''');
 
   Future<List<Bangle>> getAll() async {
     final d = await db;
@@ -73,8 +100,8 @@ class DbHelper {
     await batch.commit(noResult: true);
   }
 
-  Future<void> update(Bangle b) async =>
-      (await db).update('bangles', b.toMap(), where: 'id = ?', whereArgs: [b.id]);
+  Future<void> update(Bangle b) async => (await db)
+      .update('bangles', b.toMap(), where: 'id = ?', whereArgs: [b.id]);
 
   Future<void> setQuantity(int id, int qty) async => (await db)
       .update('bangles', {'quantity': qty}, where: 'id = ?', whereArgs: [id]);

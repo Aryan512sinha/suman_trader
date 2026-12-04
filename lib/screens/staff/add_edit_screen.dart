@@ -6,13 +6,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-import '../constants.dart';
-import '../db/db_helper.dart';
-import '../models/bangle.dart';
-import '../utils/custom_options.dart';
-import '../utils/image_store.dart';
-import '../widgets/bangle_image.dart';
-import '../widgets/color_dot.dart';
+import '../../constants.dart';
+import '../../db/db_helper.dart';
+import '../../models/bangle.dart';
+import '../../utils/custom_options.dart';
+import '../../utils/image_store.dart';
+import '../../widgets/bangle_image.dart';
+import '../../widgets/color_dot.dart';
 
 class AddEditScreen extends StatefulWidget {
   final Bangle? bangle; // null = add new
@@ -34,6 +34,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   final _picker = ImagePicker();
 
   late final ValueNotifier<String> _color;
+  late final ValueNotifier<String> _type;
   late final ValueNotifier<String> _size;
   late final ValueNotifier<String> _unit;
   late final ValueNotifier<String> _qtyText;
@@ -54,7 +55,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
 
   String get _signature =>
       '${_imagePath.value ?? ''}|${_desc.text}|${_qtyText.value}|'
-      '${_color.value}|${_size.value}|${_unit.value}';
+      '${_type.value}|${_color.value}|${_size.value}|${_unit.value}';
 
   bool get _dirty => !_saving && _signature != _initialSignature;
 
@@ -81,6 +82,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   void initState() {
     super.initState();
     final b = widget.bangle;
+    _type = ValueNotifier<String>(b?.type ?? kBangleTypes.first);
     _color = ValueNotifier<String>(b?.color ?? kColors.first);
     _size = ValueNotifier<String>(b?.size ?? kSizes.first);
     _unit = ValueNotifier<String>(b?.unit ?? kUnits.first);
@@ -100,6 +102,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
     _qtyController.dispose();
     _customInput.dispose();
     _customFocus.dispose();
+    _type.dispose();
     _color.dispose();
     _size.dispose();
     _unit.dispose();
@@ -218,8 +221,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
       );
       if (x == null) return;
       final dir = await getApplicationDocumentsDirectory();
-      final saved = await File(x.path)
-          .copy(p.join(dir.path, '${DateTime.now().millisecondsSinceEpoch}.jpg'));
+      final saved = await File(x.path).copy(
+          p.join(dir.path, '${DateTime.now().millisecondsSinceEpoch}.jpg'));
       await createThumbnail(saved.path);
       _imagePath.value = saved.path;
       if (mounted) setState(() => _imageError = null);
@@ -275,6 +278,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
     final b = Bangle(
       id: widget.bangle?.id,
       imagePath: path,
+      type: _type.value,
       description: _desc.text.trim(),
       color: _color.value,
       size: _size.value,
@@ -346,7 +350,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
             children: [
               Expanded(
                 child: ListView(
-                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
                   physics: const ClampingScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                   children: [
@@ -362,6 +367,22 @@ class _AddEditScreenState extends State<AddEditScreen> {
                       context: context,
                       title: 'Details',
                       children: [
+                        Text('Bangle type', style: theme.textTheme.bodySmall),
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<String>(
+                          initialValue: _type.value,
+                          items: [
+                            for (final type in kBangleTypes)
+                              DropdownMenuItem(
+                                value: type,
+                                child: Text(type),
+                              ),
+                          ],
+                          onChanged: (value) {
+                            if (value != null) _type.value = value;
+                          },
+                        ),
+                        const SizedBox(height: 20),
                         Text('Colour', style: theme.textTheme.bodySmall),
                         const SizedBox(height: 8),
                         _OptionChips(
@@ -387,7 +408,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
                         const SizedBox(height: 20),
                         Text('Unit', style: theme.textTheme.bodySmall),
                         const SizedBox(height: 8),
-                        _OptionChips(value: _unit, options: _units, presets: kUnits),
+                        _OptionChips(
+                            value: _unit, options: _units, presets: kUnits),
                       ],
                     ),
                     const SizedBox(height: 16),
@@ -420,8 +442,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
                   onPressed: _saving ? null : _save,
                   icon: const Icon(Icons.save_outlined),
                   label: const Text('Save'),
-                  style:
-                      FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                  style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(52)),
                 ),
               ),
             ],
@@ -447,7 +469,9 @@ class _AddEditScreenState extends State<AddEditScreen> {
               maxLength: isColor ? kMaxColorLength : kMaxSizeLength,
               inputFormatters: isColor
                   ? null
-                  : [FilteringTextInputFormatter.allow(RegExp(r"[A-Za-z0-9']"))],
+                  : [
+                      FilteringTextInputFormatter.allow(RegExp(r"[A-Za-z0-9']"))
+                    ],
               decoration: InputDecoration(
                 hintText: isColor ? 'e.g. Dusty Rose' : "e.g. 2'10",
                 counterText: '',
@@ -514,7 +538,8 @@ class _PhotoField extends StatelessWidget {
                                 color: theme.colorScheme.primary,
                               ),
                               const SizedBox(height: 12),
-                              Text('Add photo', style: theme.textTheme.titleMedium),
+                              Text('Add photo',
+                                  style: theme.textTheme.titleMedium),
                             ],
                           )
                         : BangleImage(
@@ -573,8 +598,7 @@ class _OptionChips extends StatelessWidget {
               context: context,
               label: option,
               selected: selected == option,
-              avatar:
-                  showDots ? ColorDot(color: option, size: 10) : null,
+              avatar: showDots ? ColorDot(color: option, size: 10) : null,
               onSelected: () => value.value = option,
               onLongPress: onRemove != null && isCustomOption(option, presets)
                   ? () => onRemove!(option)
