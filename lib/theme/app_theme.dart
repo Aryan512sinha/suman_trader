@@ -19,6 +19,8 @@ abstract final class AppTheme {
       seedColor: AppColors.seed,
       brightness: brightness,
     ).copyWith(
+      primary: AppColors.darkGreen,
+      onPrimary: Colors.white,
       secondary: AppColors.gold,
       onSecondary: isDark ? AppColors.ink : Colors.white,
       surface: isDark ? AppColors.darkSurface : AppColors.cream,

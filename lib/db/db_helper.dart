@@ -16,12 +16,13 @@ class DbHelper {
   Future<Database> get db async {
     _db ??= await openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 2,
+      version: 3,
       onCreate: (d, v) async {
         await d.execute('''
           CREATE TABLE bangles(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            imagePath TEXT, description TEXT, color TEXT,
+            imagePath TEXT, type TEXT NOT NULL DEFAULT 'Others',
+            description TEXT, color TEXT,
             size TEXT, unit TEXT, quantity INTEGER, createdAt INTEGER
           )''');
         await _createAdminTable(d);
@@ -29,6 +30,11 @@ class DbHelper {
       onUpgrade: (d, oldVersion, newVersion) async {
         // v2 adds the local admin account table; bangles is untouched.
         if (oldVersion < 2) await _createAdminTable(d);
+        if (oldVersion < 3) {
+          await d.execute(
+            "ALTER TABLE bangles ADD COLUMN type TEXT NOT NULL DEFAULT 'Others'",
+          );
+        }
       },
     );
     return _db!;
@@ -94,8 +100,8 @@ class DbHelper {
     await batch.commit(noResult: true);
   }
 
-  Future<void> update(Bangle b) async =>
-      (await db).update('bangles', b.toMap(), where: 'id = ?', whereArgs: [b.id]);
+  Future<void> update(Bangle b) async => (await db)
+      .update('bangles', b.toMap(), where: 'id = ?', whereArgs: [b.id]);
 
   Future<void> setQuantity(int id, int qty) async => (await db)
       .update('bangles', {'quantity': qty}, where: 'id = ?', whereArgs: [id]);

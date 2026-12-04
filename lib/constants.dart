@@ -2,13 +2,37 @@ import 'package:material_ui/material_ui.dart';
 
 // Edit these lists any time to add/remove options.
 const List<String> kColors = [
-  'Red', 'Yellow', 'Green', 'Blue', 'Pink', 'Orange', 'Purple', 'Maroon',
-  'Black', 'White', 'Gold', 'Silver', 'Brown', 'Peach', 'Multicolour', 'Other',
+  'Red',
+  'Yellow',
+  'Green',
+  'Blue',
+  'Pink',
+  'Orange',
+  'Purple',
+  'Maroon',
+  'Black',
+  'White',
+  'Gold',
+  'Silver',
+  'Brown',
+  'Peach',
+  'Multicolour',
+  'Other',
 ];
 
 const List<String> kSizes = ["2'4", "2'6", "2'8", "2'12"];
 
 const List<String> kUnits = ['Packet', 'Set'];
+
+const List<String> kBangleTypes = [
+  'Churi',
+  'Lathi',
+  'Pola',
+  'Metal',
+  'Sankha',
+  'Ship Chura',
+  'Others',
+];
 
 /// Items at or below this count are shown as low stock.
 const int kLowStockThreshold = 5;
@@ -40,4 +64,3 @@ Color _hashSwatch(String value) {
   final hash = value.codeUnits.fold<int>(0, (h, c) => h * 31 + c) & 0x7fffffff;
   return HSLColor.fromAHSL(1, (hash % 360).toDouble(), 0.45, 0.45).toColor();
 }
-

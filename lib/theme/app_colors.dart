@@ -23,7 +23,7 @@ abstract final class AppColors {
   static const Color authSuffix = Color(0xFF5A5A4E);
 
   /// Legacy palette (kept so the existing theme code keeps working)
-  static const Color seed = Color(0xFF8E2A3C);
+  static const Color seed = darkGreen;
   static const Color ink = Color(0xFF2B2326);
   static const Color card = Color(0xFFFFFFFF);
   static const Color muted = Color(0xFF7A6A6E);

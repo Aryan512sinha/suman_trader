@@ -3,6 +3,8 @@ import 'package:bangle_stock/main.dart';
 import 'package:bangle_stock/db/db_helper.dart';
 import 'package:bangle_stock/models/bangle.dart';
 import 'package:bangle_stock/screens/auth/login_screen.dart';
+import 'package:bangle_stock/screens/admin/admin_home_screen.dart';
+import 'package:bangle_stock/state/auth_session.dart';
 import 'package:bangle_stock/theme/app_theme.dart';
 import 'package:bangle_stock/utils/custom_options.dart';
 import 'package:bangle_stock/utils/stock_filters.dart';
@@ -15,6 +17,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 List<Bangle> _seedItems() => [
       Bangle(
         imagePath: 'red.jpg',
+        type: 'Churi',
         description: 'Red set',
         color: 'Red',
         size: kSizes.first,
@@ -24,6 +27,7 @@ List<Bangle> _seedItems() => [
       ),
       Bangle(
         imagePath: 'blue.jpg',
+        type: 'Churi',
         description: 'Blue set',
         color: 'Blue',
         size: kSizes[1],
@@ -33,6 +37,7 @@ List<Bangle> _seedItems() => [
       ),
       Bangle(
         imagePath: 'gold.jpg',
+        type: 'Others',
         description: 'Gold packet',
         color: 'Gold',
         size: kSizes.last,
@@ -78,7 +83,8 @@ void main() {
     );
   });
 
-  test('selling more than available is blocked and leaves stock unchanged', () async {
+  test('selling more than available is blocked and leaves stock unchanged',
+      () async {
     final items = await DbHelper.instance.getAll();
     final item = items.firstWhere((b) => b.description == 'Blue set');
 
@@ -97,7 +103,8 @@ void main() {
     expect(after.firstWhere((b) => b.id == item.id).quantity, item.quantity);
   });
 
-  testWidgets('home renders at 1.3x text scale without overflow', (tester) async {
+  testWidgets('home renders at 1.3x text scale without overflow',
+      (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     tester.platformDispatcher.textScaleFactorTestValue = 1.3;
     addTearDown(() {
@@ -111,6 +118,35 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.text('SUMAN TRADERS'), findsWidgets);
+  });
+
+  testWidgets('admin opens inventory and can reach green-themed settings',
+      (tester) async {
+    AuthSession.instance.login(AppRole.admin);
+    addTearDown(AuthSession.instance.logout);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: const AdminHomeScreen(),
+      ),
+    );
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 150)),
+    );
+    await tester.pump();
+
+    expect(find.text('Inventory'), findsWidgets);
+    expect(find.byTooltip('Settings'), findsOneWidget);
+    expect(find.text('Bangle type'), findsOneWidget);
+    expect(find.text('Find stock by photo'), findsOneWidget);
+    expect(find.text('Matching result'), findsOneWidget);
+    expect(AppTheme.light.colorScheme.primary, AppColors.darkGreen);
+
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsOneWidget);
+    expect(find.text('Change username'), findsOneWidget);
   });
 
   test('search and colour/size filters return the expected items', () async {
@@ -147,7 +183,8 @@ void main() {
     expect(normalizeCustomColor('  dusty   rose '), 'Dusty Rose');
     expect(normalizeCustomSize("  2'10  "), "2'10");
     expect(
-      buildOptions(['Red'], [' red ', '', 'Teal', 'teal', 'TEAL', 'Dusty Rose']),
+      buildOptions(
+          ['Red'], [' red ', '', 'Teal', 'teal', 'TEAL', 'Dusty Rose']),
       ['Red', 'Teal', 'Dusty Rose'],
     );
     expect(sameOption('Teal', ' teal '), isTrue);
@@ -183,7 +220,8 @@ void main() {
     expect(field.style?.color, AppColors.authInputText);
   });
 
-  test('custom colour and size persist and appear in distinct options', () async {
+  test('custom colour and size persist and appear in distinct options',
+      () async {
     await DbHelper.instance.insert(
       Bangle(
         imagePath: '',
@@ -203,5 +241,23 @@ void main() {
       rows.firstWhere((b) => b.description == 'Custom set').color,
       'Dusty Rose',
     );
+  });
+
+  test('bangle type is saved and restored from the database', () async {
+    final id = await DbHelper.instance.insert(
+      Bangle(
+        imagePath: '',
+        type: 'Pola',
+        description: 'Pola stock',
+        color: 'Red',
+        size: kSizes.first,
+        unit: kUnits.last,
+        quantity: 6,
+      ),
+    );
+
+    final saved = (await DbHelper.instance.getAll())
+        .firstWhere((bangle) => bangle.id == id);
+    expect(saved.type, 'Pola');
   });
 }
