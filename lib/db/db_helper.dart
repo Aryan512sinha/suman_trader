@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -9,31 +11,50 @@ class DbHelper {
   static final DbHelper instance = DbHelper._();
   Database? _db;
 
-  /// DB file name. Tests override this so parallel test files don't contend
-  /// for the same SQLite file.
   static String dbName = 'bangles.db';
 
   Future<Database> get db async {
     _db ??= await openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 3,
+      version: 8,
       onCreate: (d, v) async {
         await d.execute('''
           CREATE TABLE bangles(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             imagePath TEXT, type TEXT NOT NULL DEFAULT 'Others',
             description TEXT, color TEXT,
-            size TEXT, unit TEXT, quantity INTEGER, createdAt INTEGER
+            size TEXT, unit TEXT, quantity INTEGER, createdAt INTEGER,
+            added_by TEXT DEFAULT 'staff', created_at INTEGER,
+            remote_id TEXT UNIQUE, updated_at INTEGER, is_dirty INTEGER DEFAULT 1,
+            is_deleted INTEGER DEFAULT 0, image_remote_path TEXT, last_server_quantity INTEGER
           )''');
         await _createAdminTable(d);
+        await d.execute('''CREATE TABLE IF NOT EXISTS sync_state(table_name TEXT PRIMARY KEY, last_synced_at INTEGER)''');
+        await d.execute('''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
       },
       onUpgrade: (d, oldVersion, newVersion) async {
-        // v2 adds the local admin account table; bangles is untouched.
         if (oldVersion < 2) await _createAdminTable(d);
         if (oldVersion < 3) {
-          await d.execute(
-            "ALTER TABLE bangles ADD COLUMN type TEXT NOT NULL DEFAULT 'Others'",
-          );
+          await d.execute("ALTER TABLE bangles ADD COLUMN type TEXT NOT NULL DEFAULT 'Others'");
+        }
+        if (oldVersion < 4) {
+          await d.execute("ALTER TABLE bangles ADD COLUMN added_by TEXT DEFAULT 'staff'");
+          await d.execute("ALTER TABLE bangles ADD COLUMN created_at INTEGER");
+          final now = DateTime.now().millisecondsSinceEpoch;
+          await d.execute("UPDATE bangles SET added_by = 'staff' WHERE added_by IS NULL");
+          await d.execute("UPDATE bangles SET created_at = $now WHERE created_at IS NULL");
+        }
+        if (oldVersion < 6) {
+          await d.execute("ALTER TABLE bangles ADD COLUMN remote_id TEXT");
+          await d.execute("ALTER TABLE bangles ADD COLUMN updated_at INTEGER");
+          await d.execute("ALTER TABLE bangles ADD COLUMN is_dirty INTEGER DEFAULT 1");
+          await d.execute("ALTER TABLE bangles ADD COLUMN is_deleted INTEGER DEFAULT 0");
+          await d.execute("ALTER TABLE bangles ADD COLUMN image_remote_path TEXT");
+          await d.execute('''CREATE TABLE IF NOT EXISTS sync_state(table_name TEXT PRIMARY KEY, last_synced_at INTEGER)''');
+        await d.execute('''CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)''');
+        }
+        if (oldVersion < 8) {
+          await d.execute('''CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)''');
         }
       },
     );
@@ -52,12 +73,11 @@ class DbHelper {
 
   Future<List<Bangle>> getAll() async {
     final d = await db;
-    final rows = await d.query('bangles', orderBy: 'createdAt DESC');
+    final rows = await d.query('bangles', where: 'is_deleted = 0', orderBy: 'createdAt DESC');
     return rows.map(Bangle.fromMap).toList();
   }
 
   Future<List<String>> getDistinctColors() => _distinct('color');
-
   Future<List<String>> getDistinctSizes() => _distinct('size');
 
   Future<List<String>> _distinct(String column) async {
@@ -73,15 +93,92 @@ class DbHelper {
         .toList();
   }
 
-  Future<int> insert(Bangle b) async =>
-      (await db).insert('bangles', b.toMap()..remove('id'));
+  Future<int> insert(Bangle b) async {
+    final d = await db;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final map = b.toMap()..remove('id');
+    map['remote_id'] = _uuid();
+    map['updated_at'] = now;
+    map['is_dirty'] = 1;
+    map['is_deleted'] = 0;
+    return d.insert('bangles', map);
+  }
+
+  Future<void> update(Bangle b) async {
+    final d = await db;
+    final map = b.toMap();
+    map['updated_at'] = DateTime.now().millisecondsSinceEpoch;
+    map['is_dirty'] = 1;
+    await d.update('bangles', map, where: 'id = ?', whereArgs: [b.id]);
+  }
+
+  Future<void> setQuantity(int id, int qty) async {
+    final d = await db;
+    await d.update('bangles', {
+      'quantity': qty,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+      'is_dirty': 1,
+    }, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> sell(int id, String remoteId, int delta) async {
+    final d = await db;
+    await d.transaction((txn) async {
+      final rows = await txn.query('bangles', columns: ['quantity'], where: 'id = ?', whereArgs: [id]);
+      final current = rows.isEmpty ? 0 : rows.first['quantity'] as int;
+      await txn.update('bangles', {
+        'quantity': current + delta,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+        'is_dirty': 1,
+      }, where: 'id = ?', whereArgs: [id]);
+      await txn.insert('outbox', {
+        'remote_id': remoteId,
+        'delta': delta,
+        'created_at': DateTime.now().millisecondsSinceEpoch,
+        'attempts': 0,
+      });
+    });
+  }
+
+  Future<void> delete(int id) async {
+    final d = await db;
+    await d.update('bangles', {
+      'is_deleted': 1,
+      'is_dirty': 1,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    }, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> restoreDeleted(int id) async {
+    final d = await db;
+    await d.update('bangles', {
+      'is_deleted': 0,
+      'is_dirty': 1,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    }, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<String?> getRemoteId(int id) async {
+    final rows = await (await db).query('bangles', columns: ['remote_id'], where: 'id = ?', whereArgs: [id]);
+    if (rows.isEmpty) return null;
+    return rows.first['remote_id'] as String?;
+  }
+
+  Future<void> enqueueDelta(String remoteId, int delta) async {
+    final d = await db;
+    await d.insert('outbox', {
+      'remote_id': remoteId,
+      'delta': delta,
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+      'attempts': 0,
+    });
+  }
 
   Future<bool> isEmpty() async {
     final rows = await (await db).query('bangles', columns: ['id'], limit: 1);
     return rows.isEmpty;
   }
 
-  /// Debug-only synthetic stock for profiling list scrolling.
   Future<void> seedDebugItems(int count) async {
     final d = await db;
     final batch = d.batch();
@@ -95,27 +192,34 @@ class DbHelper {
         'unit': kUnits[i % kUnits.length],
         'quantity': i % 17,
         'createdAt': now - i,
+        'remote_id': _uuid(),
+        'updated_at': now - i,
+        'is_dirty': 1,
+        'is_deleted': 0,
       });
     }
     await batch.commit(noResult: true);
   }
 
-  Future<void> update(Bangle b) async => (await db)
-      .update('bangles', b.toMap(), where: 'id = ?', whereArgs: [b.id]);
+  Future<void> updateQuantity(int id, int qty) async => setQuantity(id, qty);
 
-  Future<void> setQuantity(int id, int qty) async => (await db)
-      .update('bangles', {'quantity': qty}, where: 'id = ?', whereArgs: [id]);
+  Future<void> setQuantityAlias(int id, int qty) async => setQuantity(id, qty);
 
-  /// Undo for a sale: puts back the quantity captured before selling.
-  Future<void> restoreQuantity(int id, int qty) => setQuantity(id, qty);
-
-  /// Undo for a delete: re-inserts the row with its original id and image path.
   Future<void> restore(Bangle b) async => (await db).insert(
         'bangles',
-        b.toMap(),
+        b.toMap()..remove('id'),
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
 
-  Future<void> delete(int id) async =>
-      (await db).delete('bangles', where: 'id = ?', whereArgs: [id]);
+  Future<void> restoreQuantity(int id, int qty) => setQuantity(id, qty);
+}
+
+String _uuid() {
+  final r = Random();
+  final bytes = List<int>.generate(16, (_) => r.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  String hex(int n) => n.toRadixString(16).padLeft(2, '0');
+  final b = bytes.map(hex).join();
+  return '${b.substring(0, 8)}-${b.substring(8, 12)}-${b.substring(12, 16)}-${b.substring(16, 20)}-${b.substring(20)}';
 }

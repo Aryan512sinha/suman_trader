@@ -231,10 +231,9 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
                 ),
           ],
         ),
-      ),
-      bottomNavigationBar: _bottomNavigation(textTheme),
-    );
-  }
+       ),
+     );
+   }
 
   Widget _photoSearchCard(TextTheme textTheme) {
     return CustomPaint(
@@ -402,55 +401,6 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
     );
   }
 
-  Widget _bottomNavigation(TextTheme textTheme) {
-    const destinations = ['Inventory', 'Bill', 'Wholesalers', 'Income'];
-    return SafeArea(
-      top: false,
-      child: Container(
-        height: 54,
-        decoration: const BoxDecoration(
-          color: AppColors.surfaceWhite,
-          border: Border(top: BorderSide(color: AppColors.beigeBorder)),
-        ),
-        child: Row(
-          children: [
-            for (var index = 0; index < destinations.length; index++)
-              Expanded(
-                child: InkWell(
-                  onTap: index == 0
-                      ? null
-                      : () => _showComingSoon(destinations[index]),
-                  child: Column(
-                    children: [
-                      Container(
-                        height: 2,
-                        color: index == 0 ? AppColors.gold : Colors.transparent,
-                      ),
-                      Expanded(
-                        child: Center(
-                          child: Text(
-                            destinations[index],
-                            style: textTheme.bodySmall?.copyWith(
-                              color: index == 0
-                                  ? AppColors.darkGreen
-                                  : AppColors.muted,
-                              fontSize: 10,
-                              fontWeight: index == 0
-                                  ? FontWeight.w700
-                                  : FontWeight.w400,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 class _DashedBorderPainter extends CustomPainter {

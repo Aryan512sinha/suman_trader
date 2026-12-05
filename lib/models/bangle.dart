@@ -8,6 +8,7 @@ class Bangle {
   final String unit; // Packet or Set
   final int quantity;
   final DateTime createdAt;
+  final String addedBy;
 
   Bangle({
     this.id,
@@ -19,6 +20,7 @@ class Bangle {
     required this.unit,
     required this.quantity,
     DateTime? createdAt,
+    this.addedBy = 'staff',
   }) : createdAt = createdAt ?? DateTime.now();
 
   Map<String, dynamic> toMap() => {
@@ -31,9 +33,11 @@ class Bangle {
         'unit': unit,
         'quantity': quantity,
         'createdAt': createdAt.millisecondsSinceEpoch,
+        'created_at': createdAt.millisecondsSinceEpoch,
+        'added_by': addedBy,
       };
 
-  Bangle copyWith({int? id, String? imagePath, int? quantity}) => Bangle(
+  Bangle copyWith({int? id, String? imagePath, int? quantity, String? addedBy}) => Bangle(
         id: id ?? this.id,
         imagePath: imagePath ?? this.imagePath,
         type: type,
@@ -43,6 +47,7 @@ class Bangle {
         unit: unit,
         quantity: quantity ?? this.quantity,
         createdAt: createdAt,
+        addedBy: addedBy ?? this.addedBy,
       );
 
   factory Bangle.fromMap(Map<String, dynamic> m) => Bangle(
@@ -54,6 +59,8 @@ class Bangle {
         size: m['size'] as String,
         unit: m['unit'] as String,
         quantity: m['quantity'] as int,
-        createdAt: DateTime.fromMillisecondsSinceEpoch(m['createdAt'] as int),
+        createdAt: DateTime.fromMillisecondsSinceEpoch(
+            (m['created_at'] ?? m['createdAt']) as int),
+        addedBy: m['added_by'] as String? ?? 'staff',
       );
 }

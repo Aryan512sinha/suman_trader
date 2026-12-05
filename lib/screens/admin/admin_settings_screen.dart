@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_colors.dart';
+import '../../widgets/staff_accounts_card.dart';
 import '../../services/admin_auth_service.dart';
 import '../auth/login_screen.dart';
 import '../../state/auth_session.dart';
@@ -210,8 +211,10 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 24),
-          OutlinedButton.icon(
+           const SizedBox(height: 16),
+           const StaffAccountsCard(),
+           const SizedBox(height: 24),
+           OutlinedButton.icon(
             onPressed: _logout,
             icon: const Icon(Icons.logout),
             label: const Text('Logout'),

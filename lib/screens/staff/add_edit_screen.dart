@@ -16,8 +16,9 @@ import '../../widgets/color_dot.dart';
 
 class AddEditScreen extends StatefulWidget {
   final Bangle? bangle; // null = add new
+  final String addedBy;
 
-  const AddEditScreen({super.key, this.bangle});
+  const AddEditScreen({super.key, this.bangle, this.addedBy = 'staff'});
 
   @override
   State<AddEditScreen> createState() => _AddEditScreenState();
@@ -283,15 +284,22 @@ class _AddEditScreenState extends State<AddEditScreen> {
       color: _color.value,
       size: _size.value,
       unit: _unit.value,
-      quantity: _qtyValue,
-      createdAt: widget.bangle?.createdAt,
-    );
-
-    late final Bangle saved;
-    if (widget.bangle == null) {
+       quantity: _qtyValue,
+       createdAt: widget.bangle?.createdAt,
+       addedBy: widget.bangle?.addedBy ?? widget.addedBy,
+      );
+     late final Bangle saved;
+     if (widget.bangle == null) {
       saved = b.copyWith(id: await DbHelper.instance.insert(b));
     } else {
       await DbHelper.instance.update(b);
+      final oldQty = widget.bangle!.quantity;
+      if (oldQty != _qtyValue) {
+        final remoteId = await DbHelper.instance.getRemoteId(widget.bangle!.id!);
+        if (remoteId != null) {
+          await DbHelper.instance.enqueueDelta(remoteId, _qtyValue - oldQty);
+        }
+      }
       final oldPath = widget.bangle!.imagePath;
       if (oldPath != path) await deleteImageFiles(oldPath);
       saved = b;

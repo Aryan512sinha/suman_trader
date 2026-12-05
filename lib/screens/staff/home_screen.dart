@@ -226,7 +226,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final hasItems = _stock.items.value.isNotEmpty;
-    return Scaffold(
+     return Scaffold(
       // One add button only: the empty state owns it when there is no stock.
       floatingActionButton: hasItems
           ? FloatingActionButton.extended(
