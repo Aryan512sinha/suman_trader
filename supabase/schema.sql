@@ -38,12 +38,16 @@ create table if not exists public.bangles (
   color text,
   size text,
   unit text,
+  image_embedding jsonb,
   quantity int not null default 0 check (quantity >= 0),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   deleted_at timestamptz,
   added_by uuid references public.profiles(id)
 );
+
+alter table public.bangles
+  add column if not exists image_embedding jsonb;
 
 create table if not exists public.wholesalers (
   id uuid primary key default gen_random_uuid(),

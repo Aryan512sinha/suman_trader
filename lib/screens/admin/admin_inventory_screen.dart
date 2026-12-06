@@ -3,11 +3,14 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../constants.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
+import '../../services/bangle_embedding_service.dart';
 import '../../state/auth_session.dart';
+import '../../sync/sync_service.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/bangle_image.dart';
 import '../../widgets/sell_sheet.dart';
@@ -24,13 +27,21 @@ class AdminInventoryScreen extends StatefulWidget {
 class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
   final _picker = ImagePicker();
   List<Bangle> _items = [];
+  List<Bangle> _rankedMatches = [];
+  Map<int, double> _similarityScores = {};
   String _selectedType = kBangleTypes.first;
   String? _photoPath;
   String? _loadError;
+  String? _syncWarning;
+  String? _searchError;
+  List<double>? _queryEmbedding;
+  int _unavailableImages = 0;
+  bool _searching = false;
   bool _loading = true;
 
-  List<Bangle> get _matchingItems =>
-      _items.where((bangle) => bangle.type == _selectedType).toList();
+  List<Bangle> get _matchingItems => _queryEmbedding == null
+      ? _items.where((bangle) => bangle.type == _selectedType).toList()
+      : _rankedMatches;
 
   @override
   void initState() {
@@ -44,8 +55,25 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
       _loadError = null;
     });
     try {
-      final items = await DbHelper.instance.getAll();
+      var items = await DbHelper.instance.getAll();
       if (mounted) setState(() => _items = items);
+      if (Supabase.instance.isInitialized &&
+          Supabase.instance.client.auth.currentUser != null) {
+        try {
+          await SyncService.instance.sync();
+          items = await DbHelper.instance.getAll();
+          if (mounted) {
+            setState(() {
+              _items = items;
+              _syncWarning = null;
+            });
+          }
+        } catch (error) {
+          if (mounted) {
+            setState(() => _syncWarning = 'Cloud sync failed: $error');
+          }
+        }
+      }
     } catch (error) {
       if (mounted) setState(() => _loadError = error.toString());
     } finally {
@@ -54,6 +82,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
   }
 
   Future<void> _takePhoto() async {
+    if (_searching) return;
     try {
       final photo = await _picker.pickImage(
         source: ImageSource.camera,
@@ -61,14 +90,135 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
         maxWidth: 1200,
       );
       if (photo != null && mounted) {
-        setState(() => _photoPath = photo.path);
+        setState(() {
+          _photoPath = photo.path;
+          _searchError = null;
+          _queryEmbedding = null;
+          _rankedMatches = [];
+          _similarityScores = {};
+          _searching = true;
+        });
+        final embedding =
+            await BangleEmbeddingService.instance.embedFile(photo.path);
+        if (!mounted) return;
+        _queryEmbedding = embedding;
+        await _rankMatches(embedding, _selectedType);
       }
     } on PlatformException catch (error) {
       if (!mounted) return;
+      setState(() => _searching = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not open camera: ${error.message}')),
       );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _searching = false;
+        _searchError = 'Could not match this photo: $error';
+      });
     }
+  }
+
+  Future<void> _rankMatches(List<double> query, String type) async {
+    if (mounted) {
+      setState(() {
+        _searching = true;
+        _searchError = null;
+        _unavailableImages = 0;
+      });
+    }
+    try {
+      final candidates =
+          (await DbHelper.instance.getAll()).where((b) => b.type == type);
+      final ranked = <({Bangle bangle, double score})>[];
+      var unavailable = 0;
+      var generatedEmbeddings = false;
+      for (var bangle in candidates) {
+        var embedding = bangle.imageEmbedding;
+        if (embedding == null) {
+          final withPhoto = await _ensureLocalPhoto(bangle);
+          if (withPhoto == null) {
+            unavailable++;
+            continue;
+          }
+          bangle = withPhoto;
+          embedding =
+              await BangleEmbeddingService.instance.embedFile(bangle.imagePath);
+          await DbHelper.instance.updateImageEmbedding(
+            bangle.id!,
+            embedding,
+          );
+          generatedEmbeddings = true;
+          bangle = bangle.copyWith(imageEmbedding: embedding);
+        }
+        ranked.add((
+          bangle: bangle,
+          score: cosineSimilarity(query, embedding),
+        ));
+      }
+      ranked.sort((left, right) => right.score.compareTo(left.score));
+      final results = ranked.take(8).toList();
+      final visible = <Bangle>[];
+      for (final result in results) {
+        var bangle = result.bangle;
+        final withPhoto = await _ensureLocalPhoto(bangle);
+        if (withPhoto == null) {
+          unavailable++;
+        } else {
+          bangle = withPhoto;
+        }
+        visible.add(bangle);
+      }
+      if (generatedEmbeddings &&
+          Supabase.instance.isInitialized &&
+          Supabase.instance.client.auth.currentUser != null) {
+        try {
+          await SyncService.instance.push();
+        } catch (error) {
+          if (mounted) {
+            setState(() => _syncWarning = 'Cloud sync failed: $error');
+          }
+        }
+      }
+      if (!mounted) return;
+      final visibleById = {
+        for (final item in visible)
+          if (item.id != null) item.id!: item,
+      };
+      setState(() {
+        _rankedMatches = visible;
+        _similarityScores = {
+          for (final result in results) result.bangle.id!: result.score,
+        };
+        _unavailableImages = unavailable;
+        _items = [
+          for (final item in _items) visibleById[item.id] ?? item,
+        ];
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(
+            () => _searchError = 'Could not match inventory photos: $error');
+      }
+    } finally {
+      if (mounted) setState(() => _searching = false);
+    }
+  }
+
+  Future<Bangle?> _ensureLocalPhoto(Bangle bangle) async {
+    if (bangle.imagePath.isNotEmpty && await File(bangle.imagePath).exists()) {
+      return bangle;
+    }
+    final remotePath = bangle.imageRemotePath;
+    if (remotePath == null || remotePath.isEmpty) return null;
+    final localPath = await SyncService.instance.downloadPhoto(remotePath);
+    if (localPath == null) return null;
+    await DbHelper.instance.cacheDownloadedImage(
+      id: bangle.id!,
+      localPath: localPath,
+      remotePath: remotePath,
+    );
+    return bangle.copyWith(imagePath: localPath);
   }
 
   Future<void> _sell(Bangle bangle) async {
@@ -117,12 +267,6 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const LoginScreen()),
       (route) => false,
-    );
-  }
-
-  void _showComingSoon(String label) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$label is coming soon')),
     );
   }
 
@@ -192,7 +336,10 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
                   DropdownMenuItem(value: type, child: Text(type)),
               ],
               onChanged: (type) {
-                if (type != null) setState(() => _selectedType = type);
+                if (type == null) return;
+                setState(() => _selectedType = type);
+                final query = _queryEmbedding;
+                if (query != null) _rankMatches(query, type);
               },
             ),
             const SizedBox(height: 5),
@@ -202,15 +349,35 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
             ),
             const SizedBox(height: 12),
             _photoSearchCard(textTheme),
-            if (_photoPath != null) ...[
+            if (_searching) ...[
+              const SizedBox(height: 8),
+              const LinearProgressIndicator(),
               const SizedBox(height: 6),
               Text(
-                'Photo selected. Connect your AI matcher here to rank the results.',
-                style: textTheme.bodySmall?.copyWith(color: AppColors.muted),
+                'Analyzing photo and ranking similar bangles...',
+                style: textTheme.bodySmall,
+              ),
+            ],
+            if (_searchError != null) ...[
+              const SizedBox(height: 8),
+              _statusMessage(_searchError!, textTheme, isError: true),
+            ],
+            if (_syncWarning != null) ...[
+              const SizedBox(height: 8),
+              _statusMessage(_syncWarning!, textTheme, isError: true),
+            ],
+            if (_unavailableImages > 0) ...[
+              const SizedBox(height: 8),
+              _statusMessage(
+                '$_unavailableImages stock photo(s) were unavailable to compare.',
+                textTheme,
               ),
             ],
             const SizedBox(height: 12),
-            Text('Matching result', style: textTheme.bodySmall),
+            Text(
+              _queryEmbedding == null ? 'Matching result' : 'Closest matches',
+              style: textTheme.bodySmall,
+            ),
             const SizedBox(height: 8),
             if (_loading)
               const Center(
@@ -227,13 +394,17 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
               for (final item in _matchingItems)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: _inventoryCard(item, textTheme),
+                  child: _inventoryCard(
+                    item,
+                    textTheme,
+                    score: _similarityScores[item.id],
+                  ),
                 ),
           ],
         ),
-       ),
-     );
-   }
+      ),
+    );
+  }
 
   Widget _photoSearchCard(TextTheme textTheme) {
     return CustomPaint(
@@ -281,7 +452,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
                     width: 150,
                     height: 40,
                     child: FilledButton.icon(
-                      onPressed: _takePhoto,
+                      onPressed: _searching ? null : _takePhoto,
                       icon: const Icon(Icons.camera_alt_outlined, size: 18),
                       label: Text(
                           _photoPath == null ? 'Open camera' : 'Retake photo'),
@@ -299,7 +470,11 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
     );
   }
 
-  Widget _inventoryCard(Bangle bangle, TextTheme textTheme) {
+  Widget _inventoryCard(
+    Bangle bangle,
+    TextTheme textTheme, {
+    double? score,
+  }) {
     return Card(
       color: AppColors.surfaceWhite,
       shape: RoundedRectangleBorder(
@@ -355,9 +530,23 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                'Tap to sell',
-                style: textTheme.bodySmall?.copyWith(fontSize: 9),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (score != null)
+                    Text(
+                      score.toStringAsFixed(2),
+                      style: textTheme.labelLarge?.copyWith(
+                        color: AppColors.inStock,
+                        fontSize: 11,
+                      ),
+                    ),
+                  Text(
+                    score == null ? 'Tap to sell' : 'Match score',
+                    style: textTheme.bodySmall?.copyWith(fontSize: 9),
+                  ),
+                ],
               ),
             ],
           ),
@@ -387,6 +576,28 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
     );
   }
 
+  Widget _statusMessage(
+    String message,
+    TextTheme textTheme, {
+    bool isError = false,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: isError
+            ? AppColors.outOfStock.withValues(alpha: 0.08)
+            : AppColors.gold.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        message,
+        style: textTheme.bodySmall?.copyWith(
+          color: isError ? AppColors.outOfStock : AppColors.muted,
+        ),
+      ),
+    );
+  }
+
   Widget _emptyState(TextTheme textTheme) {
     return Card(
       color: AppColors.surfaceWhite,
@@ -400,7 +611,6 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
       ),
     );
   }
-
 }
 
 class _DashedBorderPainter extends CustomPainter {

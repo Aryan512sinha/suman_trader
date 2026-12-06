@@ -4,6 +4,7 @@ import 'package:bangle_stock/db/db_helper.dart';
 import 'package:bangle_stock/models/bangle.dart';
 import 'package:bangle_stock/screens/auth/login_screen.dart';
 import 'package:bangle_stock/screens/admin/admin_home_screen.dart';
+import 'package:bangle_stock/services/bangle_embedding_service.dart';
 import 'package:bangle_stock/state/auth_session.dart';
 import 'package:bangle_stock/theme/app_theme.dart';
 import 'package:bangle_stock/utils/custom_options.dart';
@@ -259,5 +260,31 @@ void main() {
     final saved = (await DbHelper.instance.getAll())
         .firstWhere((bangle) => bangle.id == id);
     expect(saved.type, 'Pola');
+  });
+
+  test('bangle embeddings round-trip through local storage', () {
+    final embedding = List<double>.generate(256, (index) => index / 256);
+    final item = Bangle(
+      imagePath: 'bangle.jpg',
+      description: 'Embedding test',
+      color: 'Red',
+      size: kSizes.first,
+      unit: kUnits.first,
+      quantity: 1,
+      imageEmbedding: embedding,
+    );
+
+    final restored = Bangle.fromMap(item.toMap());
+
+    expect(restored.imageEmbedding, embedding);
+  });
+
+  test('cosine similarity ranks equal and orthogonal embeddings', () {
+    final first = List<double>.filled(256, 0)..[0] = 1;
+    final same = List<double>.filled(256, 0)..[0] = 2;
+    final orthogonal = List<double>.filled(256, 0)..[1] = 1;
+
+    expect(cosineSimilarity(first, same), closeTo(1, 1e-9));
+    expect(cosineSimilarity(first, orthogonal), closeTo(0, 1e-9));
   });
 }

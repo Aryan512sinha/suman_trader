@@ -24,6 +24,7 @@ dependencies:
   share_plus: ^10.0.0
   flutter_secure_storage: ^9.2.2
   archive: ^4.5.0
+  tflite_flutter: ^0.12.1
 
 dev_dependencies:
   flutter_test:
@@ -37,6 +38,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/branding/logo.png
+    - assets/model/bangle_model.tflite
   fonts:
     - family: Poppins
       fonts:

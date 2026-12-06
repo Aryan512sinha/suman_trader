@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:path/path.dart';
@@ -16,7 +17,7 @@ class DbHelper {
   Future<Database> get db async {
     _db ??= await openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 8,
+      version: 9,
       onCreate: (d, v) async {
         await d.execute('''
           CREATE TABLE bangles(
@@ -26,35 +27,52 @@ class DbHelper {
             size TEXT, unit TEXT, quantity INTEGER, createdAt INTEGER,
             added_by TEXT DEFAULT 'staff', created_at INTEGER,
             remote_id TEXT UNIQUE, updated_at INTEGER, is_dirty INTEGER DEFAULT 1,
-            is_deleted INTEGER DEFAULT 0, image_remote_path TEXT, last_server_quantity INTEGER
+            is_deleted INTEGER DEFAULT 0, image_remote_path TEXT, last_server_quantity INTEGER,
+            image_embedding TEXT
           )''');
         await _createAdminTable(d);
-        await d.execute('''CREATE TABLE IF NOT EXISTS sync_state(table_name TEXT PRIMARY KEY, last_synced_at INTEGER)''');
-        await d.execute('''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
+        await d.execute(
+            '''CREATE TABLE IF NOT EXISTS sync_state(table_name TEXT PRIMARY KEY, last_synced_at INTEGER)''');
+        await d.execute(
+            '''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
       },
       onUpgrade: (d, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createAdminTable(d);
         if (oldVersion < 3) {
-          await d.execute("ALTER TABLE bangles ADD COLUMN type TEXT NOT NULL DEFAULT 'Others'");
+          await d.execute(
+              "ALTER TABLE bangles ADD COLUMN type TEXT NOT NULL DEFAULT 'Others'");
         }
         if (oldVersion < 4) {
-          await d.execute("ALTER TABLE bangles ADD COLUMN added_by TEXT DEFAULT 'staff'");
+          await d.execute(
+              "ALTER TABLE bangles ADD COLUMN added_by TEXT DEFAULT 'staff'");
           await d.execute("ALTER TABLE bangles ADD COLUMN created_at INTEGER");
           final now = DateTime.now().millisecondsSinceEpoch;
-          await d.execute("UPDATE bangles SET added_by = 'staff' WHERE added_by IS NULL");
-          await d.execute("UPDATE bangles SET created_at = $now WHERE created_at IS NULL");
+          await d.execute(
+              "UPDATE bangles SET added_by = 'staff' WHERE added_by IS NULL");
+          await d.execute(
+              "UPDATE bangles SET created_at = $now WHERE created_at IS NULL");
         }
         if (oldVersion < 6) {
           await d.execute("ALTER TABLE bangles ADD COLUMN remote_id TEXT");
           await d.execute("ALTER TABLE bangles ADD COLUMN updated_at INTEGER");
-          await d.execute("ALTER TABLE bangles ADD COLUMN is_dirty INTEGER DEFAULT 1");
-          await d.execute("ALTER TABLE bangles ADD COLUMN is_deleted INTEGER DEFAULT 0");
-          await d.execute("ALTER TABLE bangles ADD COLUMN image_remote_path TEXT");
-          await d.execute('''CREATE TABLE IF NOT EXISTS sync_state(table_name TEXT PRIMARY KEY, last_synced_at INTEGER)''');
-        await d.execute('''CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)''');
+          await d.execute(
+              "ALTER TABLE bangles ADD COLUMN is_dirty INTEGER DEFAULT 1");
+          await d.execute(
+              "ALTER TABLE bangles ADD COLUMN is_deleted INTEGER DEFAULT 0");
+          await d
+              .execute("ALTER TABLE bangles ADD COLUMN image_remote_path TEXT");
+          await d.execute(
+              '''CREATE TABLE IF NOT EXISTS sync_state(table_name TEXT PRIMARY KEY, last_synced_at INTEGER)''');
+          await d.execute(
+              '''CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)''');
         }
         if (oldVersion < 8) {
-          await d.execute('''CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)''');
+          await d.execute(
+              '''CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)''');
+        }
+        if (oldVersion < 9) {
+          await d
+              .execute('ALTER TABLE bangles ADD COLUMN image_embedding TEXT');
         }
       },
     );
@@ -73,7 +91,8 @@ class DbHelper {
 
   Future<List<Bangle>> getAll() async {
     final d = await db;
-    final rows = await d.query('bangles', where: 'is_deleted = 0', orderBy: 'createdAt DESC');
+    final rows = await d.query('bangles',
+        where: 'is_deleted = 0', orderBy: 'createdAt DESC');
     return rows.map(Bangle.fromMap).toList();
   }
 
@@ -112,25 +131,65 @@ class DbHelper {
     await d.update('bangles', map, where: 'id = ?', whereArgs: [b.id]);
   }
 
+  Future<void> updateImageEmbedding(int id, List<double> embedding) async {
+    final d = await db;
+    await d.update(
+      'bangles',
+      {
+        'image_embedding': jsonEncode(embedding),
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+        'is_dirty': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> cacheDownloadedImage({
+    required int id,
+    required String localPath,
+    required String remotePath,
+  }) async {
+    final d = await db;
+    await d.update(
+      'bangles',
+      {
+        'imagePath': localPath,
+        'image_remote_path': remotePath,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
   Future<void> setQuantity(int id, int qty) async {
     final d = await db;
-    await d.update('bangles', {
-      'quantity': qty,
-      'updated_at': DateTime.now().millisecondsSinceEpoch,
-      'is_dirty': 1,
-    }, where: 'id = ?', whereArgs: [id]);
+    await d.update(
+        'bangles',
+        {
+          'quantity': qty,
+          'updated_at': DateTime.now().millisecondsSinceEpoch,
+          'is_dirty': 1,
+        },
+        where: 'id = ?',
+        whereArgs: [id]);
   }
 
   Future<void> sell(int id, String remoteId, int delta) async {
     final d = await db;
     await d.transaction((txn) async {
-      final rows = await txn.query('bangles', columns: ['quantity'], where: 'id = ?', whereArgs: [id]);
+      final rows = await txn.query('bangles',
+          columns: ['quantity'], where: 'id = ?', whereArgs: [id]);
       final current = rows.isEmpty ? 0 : rows.first['quantity'] as int;
-      await txn.update('bangles', {
-        'quantity': current + delta,
-        'updated_at': DateTime.now().millisecondsSinceEpoch,
-        'is_dirty': 1,
-      }, where: 'id = ?', whereArgs: [id]);
+      await txn.update(
+          'bangles',
+          {
+            'quantity': current + delta,
+            'updated_at': DateTime.now().millisecondsSinceEpoch,
+            'is_dirty': 1,
+          },
+          where: 'id = ?',
+          whereArgs: [id]);
       await txn.insert('outbox', {
         'remote_id': remoteId,
         'delta': delta,
@@ -142,24 +201,33 @@ class DbHelper {
 
   Future<void> delete(int id) async {
     final d = await db;
-    await d.update('bangles', {
-      'is_deleted': 1,
-      'is_dirty': 1,
-      'updated_at': DateTime.now().millisecondsSinceEpoch,
-    }, where: 'id = ?', whereArgs: [id]);
+    await d.update(
+        'bangles',
+        {
+          'is_deleted': 1,
+          'is_dirty': 1,
+          'updated_at': DateTime.now().millisecondsSinceEpoch,
+        },
+        where: 'id = ?',
+        whereArgs: [id]);
   }
 
   Future<void> restoreDeleted(int id) async {
     final d = await db;
-    await d.update('bangles', {
-      'is_deleted': 0,
-      'is_dirty': 1,
-      'updated_at': DateTime.now().millisecondsSinceEpoch,
-    }, where: 'id = ?', whereArgs: [id]);
+    await d.update(
+        'bangles',
+        {
+          'is_deleted': 0,
+          'is_dirty': 1,
+          'updated_at': DateTime.now().millisecondsSinceEpoch,
+        },
+        where: 'id = ?',
+        whereArgs: [id]);
   }
 
   Future<String?> getRemoteId(int id) async {
-    final rows = await (await db).query('bangles', columns: ['remote_id'], where: 'id = ?', whereArgs: [id]);
+    final rows = await (await db).query('bangles',
+        columns: ['remote_id'], where: 'id = ?', whereArgs: [id]);
     if (rows.isEmpty) return null;
     return rows.first['remote_id'] as String?;
   }
