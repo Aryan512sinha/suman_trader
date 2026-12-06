@@ -9,10 +9,8 @@ A local-first Flutter app for managing bangle wholesale stock on-device.
   - Admin: Username + Password (Show/Hide), "Login as Admin", "Forgot password?"
   - Staff: "Continue as Staff" enters the stock app directly (no password)
 - Admin has a dedicated inventory page; staff use the stock-management screen
-- Admin inventory uses the bundled TensorFlow Lite model to rank visually similar bangles from a camera photo
+- Admin inventory filters by bangle type and provides a camera input area ready for AI matching
 - Add bangle stock items with photo, color, size, unit, quantity, and description
-- Staff photos are converted to 256-value image embeddings and saved with the stock item
-- Embeddings sync through Supabase so admin can compare staff-added stock across devices
 - Capture a photo with camera or pick from gallery (`image_picker`), resized on the device
 - Store item images in the app documents directory for persistence
 - Photo-first cards with full-screen pinch-to-zoom viewing
@@ -26,14 +24,13 @@ A local-first Flutter app for managing bangle wholesale stock on-device.
 - Pull-to-refresh, loading shimmer and staggered fade-in
 - Material 3 light/dark themes with bundled Poppins font (works fully offline)
 - Serif headings (Playfair Display) for brand titles
-- Local persistence using SQLite (`sqflite`) with automatic database migrations
+- Admin Settings includes Staff accounts management via Supabase (add, reset password, enable/disable)
 
 ## Tech Stack
 
 - Flutter / Dart (`sdk: >=3.0.0 <4.0.0`)
 - `sqflite` + `path` for local database
 - `image_picker` for camera/gallery images
-- `tflite_flutter` for on-device bangle image embeddings and similarity matching
 - `path_provider` for app document storage
 - `flutter_slidable`, `animations`, `shimmer`, `photo_view` for UI
 - `flutter_launcher_icons` + `flutter_native_splash` for branding
@@ -47,8 +44,7 @@ lib/
   main.dart                         # App entry point and theme selection
   constants.dart                    # Color/size/unit options, swatches, low-stock threshold
   models/bangle.dart                # Bangle data model
-  db/db_helper.dart                 # SQLite CRUD, embeddings, sync metadata and migrations
-  services/bangle_embedding_service.dart # TFLite preprocessing and cosine similarity
+  db/db_helper.dart                 # SQLite CRUD, sale/undo restore helpers and migrations
   theme/
     app_theme.dart                  # Material 3 light/dark theme and global styles
     app_colors.dart                 # Central brand palette (dark green, gold, cream, beige)
@@ -83,7 +79,6 @@ lib/
 assets/
   branding/app_icon.png
   branding/splash_logo.png
-  model/bangle_model.tflite         # 224x224 RGB image encoder (256-value output)
   fonts/Poppins-*.ttf
   fonts/PlayfairDisplay-*.ttf     # serif heading font (to be added)
 test/
@@ -98,18 +93,6 @@ test/
 - Install the Flutter SDK and the Flutter and Dart plugins for Android Studio. Add the Flutter SDK's `bin` folder to your Windows `PATH`.
 - In Android Studio, open this project folder (`bangle_stock`) and accept any Gradle/Android SDK setup prompts.
 - In a terminal, run `flutter doctor` and resolve any Android toolchain issues it reports. A physical Android phone with USB debugging enabled can be used instead of an emulator.
-- The TensorFlow Lite runtime requires Android 8.0 (API 26) or newer.
-
-### Supabase update for image matching
-
-Before using cross-device image matching, run this once in the Supabase Dashboard's **SQL Editor**:
-
-```sql
-alter table public.bangles
-  add column if not exists image_embedding jsonb;
-```
-
-Staff devices save an embedding with each newly added photo and sync it to this column. The admin model creates an embedding for its camera photo and ranks up to eight items in the selected bangle type by cosine similarity. Scores are similarity values, not calibrated confidence percentages.
 
 ### Setup
 
@@ -169,8 +152,7 @@ dart run flutter_native_splash:create
 
 ## Notes
 
-- Stock data is stored locally in `bangles.db` via SQLite; schema migrations add the image embedding column automatically.
-- Image embeddings are feature vectors from the bundled model, not text/document chunks.
+- Stock data is stored locally in `bangles.db` via SQLite; no migration was needed.
 - Dropdown options were replaced by chips, but the values still come from `lib/constants.dart`.
 - Undo for delete restores the original database row; the image file is never deleted, so the photo returns with it.
 - The low-stock threshold is `kLowStockThreshold` in `lib/constants.dart`.

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-
 import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -12,11 +14,17 @@ import '../db/db_helper.dart';
 enum SyncErrorType { offline, failed, retry }
 
 SyncErrorType classifyError(Object e) {
+  if (e is SocketException || e is TimeoutException) {
+    return SyncErrorType.offline;
+  }
   final s = e.toString().toLowerCase();
   if (s.contains('socketexception') ||
       s.contains('host lookup') ||
       s.contains('timeout') ||
       s.contains('no connection') ||
+      s.contains('connection closed') ||
+      s.contains('connection reset') ||
+      s.contains('network is unreachable') ||
       s.contains('authretryablefetchexception')) {
     return SyncErrorType.offline;
   }
@@ -27,8 +35,44 @@ SyncErrorType classifyError(Object e) {
       s.contains('missing table')) {
     return SyncErrorType.failed;
   }
-  if (s.contains('5')) return SyncErrorType.retry;
+  // A standalone 5xx number (500, 503...). Does not match things like PGRST205.
+  if (RegExp(r'\b5\d\d\b').hasMatch(s)) return SyncErrorType.retry;
   return SyncErrorType.failed;
+}
+
+enum SyncStatus { ok, offline, failed, notSignedIn, busy }
+
+class SyncResult {
+  SyncStatus status = SyncStatus.ok;
+  bool offline = false;
+  int sent = 0;
+  int received = 0;
+  int salesSent = 0;
+  int pending = 0;
+  final List<String> errors = [];
+  final List<String> warnings = [];
+  final List<String> notices = [];
+
+  bool get isOk => status == SyncStatus.ok;
+
+  String get message {
+    final extra = notices.isEmpty ? '' : ' ${notices.join(' ')}';
+    switch (status) {
+      case SyncStatus.ok:
+        final warn = warnings.isEmpty ? '' : ' ${warnings.join(' ')}';
+        final wait = pending > 0 ? ' ($pending waiting)' : '';
+        return 'Synced: $sent sent, $received received.$wait$warn$extra';
+      case SyncStatus.offline:
+        return 'No internet. Your changes are saved on this phone and will sync later.';
+      case SyncStatus.notSignedIn:
+        return 'This phone is not signed in to the cloud, so it cannot sync.';
+      case SyncStatus.busy:
+        return 'A sync is already running.';
+      case SyncStatus.failed:
+        final first = errors.isEmpty ? 'unknown error' : errors.first;
+        return 'Sync failed: $first$extra';
+    }
+  }
 }
 
 class SyncService {
@@ -36,221 +80,477 @@ class SyncService {
   static final SyncService instance = SyncService._();
 
   bool _running = false;
+  final Map<String, bool> _colCache = {};
 
-  Future<void> push() async {
+  // ---------------------------------------------------------------------------
+  // Main entry point: push, then sales, then pull. Never throws.
+  // ---------------------------------------------------------------------------
+  Future<SyncResult> sync() async {
+    final result = SyncResult();
+    if (_running) {
+      result.status = SyncStatus.busy;
+      return result;
+    }
+    if (Supabase.instance.client.auth.currentSession == null) {
+      result.status = SyncStatus.notSignedIn;
+      return result;
+    }
+    _running = true;
+    debugPrint('[sync] start');
+    try {
+      await _step('push', result, () => _pushImpl(result));
+      await _step('sales', result, () => _replayImpl(result));
+      await _step('pull', result, () => _pullImpl(result));
+      await _step('profiles', result, () => fetchProfiles());
+      try {
+        result.pending = await _pendingCount();
+      } catch (_) {}
+    } finally {
+      _running = false;
+    }
+    if (result.errors.isEmpty) {
+      result.status = SyncStatus.ok;
+    } else if (result.offline) {
+      result.status = SyncStatus.offline;
+    } else {
+      result.status = SyncStatus.failed;
+    }
+    debugPrint('[sync] finished: ${result.message}');
+    return result;
+  }
+
+  Future<void> _step(
+      String name, SyncResult r, Future<void> Function() body) async {
+    try {
+      await body();
+    } catch (e, st) {
+      debugPrint('[sync] $name error: $e');
+      if (kDebugMode) debugPrintStack(stackTrace: st, maxFrames: 5);
+      if (classifyError(e) == SyncErrorType.offline) r.offline = true;
+      r.errors.add('$name: ${_describe(e)}');
+    }
+  }
+
+  String _describe(Object e) {
+    String s;
+    if (e is PostgrestException) {
+      s = '${e.code ?? ''} ${e.message}'.trim();
+    } else if (e is StorageException) {
+      s = e.message;
+    } else {
+      s = e.toString();
+    }
+    return s.length > 140 ? '${s.substring(0, 140)}…' : s;
+  }
+
+  // Direct calls (tests, first sync). They throw on errors.
+  Future<void> push() => _pushImpl(SyncResult());
+  Future<void> pull() => _pullImpl(SyncResult());
+  Future<void> replayOutbox() => _replayImpl(SyncResult());
+
+  // ---------------------------------------------------------------------------
+  // PUSH
+  // ---------------------------------------------------------------------------
+  Future<void> _pushImpl(SyncResult r) async {
+    final client = Supabase.instance.client;
+    final db = await DbHelper.instance.db;
+    final userId = client.auth.currentUser?.id;
+
+    final rows = await db.query('bangles', where: 'is_dirty = 1');
+    debugPrint('[sync] push ${rows.length} rows');
+    if (rows.isEmpty) return;
+
+    for (var i = 0; i < rows.length; i += 50) {
+      final chunk = rows
+          .sublist(i, min(i + 50, rows.length))
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+
+      // Every row needs a remote id.
+      for (final row in chunk) {
+        final rid = row['remote_id'] as String?;
+        if (rid == null || rid.isEmpty) {
+          final fresh = _uuidV4();
+          await db.update('bangles', {'remote_id': fresh},
+              where: 'id = ?', whereArgs: [row['id']]);
+          row['remote_id'] = fresh;
+        }
+      }
+
+      // ONE query tells us which rows already exist in the cloud.
+      // If this fails the push stops. We never guess "does not exist".
+      final ids = chunk.map((row) => row['remote_id'] as String).toList();
+      final existingRows =
+          await client.from('bangles').select('id').inFilter('id', ids);
+      final existingIds = <String>{
+        for (final e in existingRows) e['id'] as String
+      };
+
+      final payload = <Map<String, dynamic>>[];
+      final sentRows = <Map<String, dynamic>>[];
+      final photoFailed = <int>{};
+
+      for (final row in chunk) {
+        final remoteId = row['remote_id'] as String;
+        final localId = row['id'] as int;
+        final exists = existingIds.contains(remoteId);
+        final isDeleted = (row['is_deleted'] as int? ?? 0) == 1;
+
+        // A deleted row that never reached the cloud needs no upload.
+        if (isDeleted && !exists) {
+          await _markClean(db, row);
+          continue;
+        }
+
+        // Photo first. A failed photo never stops the sync.
+        var remotePhoto = row['image_remote_path'] as String?;
+        final localPhoto = row['imagePath'] as String?;
+        if ((remotePhoto == null || remotePhoto.isEmpty) &&
+            localPhoto != null &&
+            localPhoto.isNotEmpty) {
+          final file = File(localPhoto);
+          if (file.existsSync()) {
+            try {
+              final rp = '$remoteId.jpg';
+              await client.storage.from('bangle-images').upload(rp, file,
+                  fileOptions: const FileOptions(upsert: true));
+              remotePhoto = rp;
+              await db.update('bangles', {'image_remote_path': rp},
+                  where: 'id = ?', whereArgs: [localId]);
+              debugPrint('[sync] photo upload $remoteId OK');
+            } catch (e) {
+              photoFailed.add(localId);
+              debugPrint('[sync] photo upload FAILED $remoteId: $e');
+            }
+          }
+        }
+
+        final map = <String, dynamic>{
+          'id': remoteId,
+          'type': row['type'],
+          'color': row['color'],
+          'size': row['size'],
+          'unit': row['unit'],
+          'description': row['description'],
+          'updated_at': row['updated_at'] == null
+              ? null
+              : DateTime.fromMillisecondsSinceEpoch(row['updated_at'] as int)
+                  .toUtc()
+                  .toIso8601String(),
+          'deleted_at':
+              isDeleted ? DateTime.now().toUtc().toIso8601String() : null,
+        };
+        if (remotePhoto != null && remotePhoto.isNotEmpty) {
+          map['image_remote_path'] = remotePhoto;
+        }
+        final emb = row['image_embedding'] as String?;
+        if (emb != null && emb.isNotEmpty) {
+          try {
+            map['image_embedding'] = jsonDecode(emb);
+          } catch (_) {}
+        }
+
+        // Quantity and added_by are sent ONLY for brand-new cloud rows.
+        // After that, quantity changes only through the outbox (adjust_stock).
+        if (!exists) {
+          final qty = (row['quantity'] as num?)?.toInt() ?? 0;
+          final pending = await _pendingDelta(db, remoteId);
+          // Quantity BEFORE unsent sales, so replay does not subtract twice.
+          map['quantity'] = max(0, qty - pending);
+          final localAdder = row['added_by'] as String?;
+          map['added_by'] = _isUuid(localAdder) ? localAdder : userId;
+        }
+
+        payload.add(map);
+        sentRows.add(row);
+      }
+
+      if (payload.isNotEmpty) {
+        await client.from('bangles').upsert(payload, onConflict: 'id');
+        r.sent += payload.length;
+      }
+
+      for (final row in sentRows) {
+        if (photoFailed.contains(row['id'] as int)) {
+          r.warnings.add('A photo could not be uploaded yet.');
+          continue; // stays dirty, retried on the next sync
+        }
+        await _markClean(db, row);
+      }
+    }
+  }
+
+  // Clean only if the row was not edited while we were uploading it.
+  Future<void> _markClean(Database db, Map<String, dynamic> row) async {
+    await db.rawUpdate(
+      'UPDATE bangles SET is_dirty = 0 WHERE id = ? AND updated_at IS ?',
+      [row['id'], row['updated_at']],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // SALES (outbox): oldest first, stop at the first problem
+  // ---------------------------------------------------------------------------
+  Future<void> _replayImpl(SyncResult r) async {
+    final client = Supabase.instance.client;
+    final db = await DbHelper.instance.db;
+    final hasLsq = await _hasColumn(db, 'bangles', 'last_server_quantity');
+    final rows = await db.query('outbox', orderBy: 'created_at ASC, id ASC');
+    debugPrint('[sync] outbox ${rows.length} ops');
+
+    for (final row in rows) {
+      final outboxId = row['id'] as int;
+      final remoteId = row['remote_id'] as String?;
+      final delta = (row['delta'] as num?)?.toInt();
+      if (remoteId == null || remoteId.isEmpty || delta == null) continue;
+
+      try {
+        await client
+            .rpc('adjust_stock', params: {'p_id': remoteId, 'p_delta': delta});
+        await db.delete('outbox', where: 'id = ?', whereArgs: [outboxId]);
+        r.salesSent++;
+      } catch (e) {
+        await db.update(
+          'outbox',
+          {'attempts': (row['attempts'] as int? ?? 0) + 1},
+          where: 'id = ?',
+          whereArgs: [outboxId],
+        );
+        if (e is PostgrestException && _looksLikeRefusal(e)) {
+          final handled = await _handleRefusal(
+              db, client, row, remoteId, hasLsq, r);
+          if (handled) continue;
+        }
+        rethrow; // network or permission problem: keep order and stop here
+      }
+    }
+  }
+
+  // The server said "not enough stock". Fix this phone's number.
+  Future<bool> _handleRefusal(
+    Database db,
+    SupabaseClient client,
+    Map<String, Object?> row,
+    String remoteId,
+    bool hasLsq,
+    SyncResult r,
+  ) async {
+    try {
+      final server = await client
+          .from('bangles')
+          .select('quantity')
+          .eq('id', remoteId)
+          .maybeSingle();
+      if (server == null) return false;
+      final serverQty = (server['quantity'] as num?)?.toInt() ?? 0;
+      final outboxId = row['id'] as int;
+      final others =
+          await _pendingDelta(db, remoteId, exceptOutboxId: outboxId);
+      await db.update(
+        'bangles',
+        {
+          'quantity': max(0, serverQty + others),
+          if (hasLsq) 'last_server_quantity': serverQty,
+        },
+        where: 'remote_id = ?',
+        whereArgs: [remoteId],
+      );
+      await db.delete('outbox', where: 'id = ?', whereArgs: [outboxId]);
+      r.notices.add('Only $serverQty left, sale not saved on the server.');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _looksLikeRefusal(PostgrestException e) {
+    final code = e.code ?? '';
+    const notRefusal = {'42501', '42883', 'PGRST202', 'PGRST301', 'PGRST302'};
+    if (notRefusal.contains(code)) return false;
+    if (code == '23514' || code == 'P0001') return true;
+    final m = e.message.toLowerCase();
+    return m.contains('insufficient') ||
+        m.contains('negative') ||
+        m.contains('below 0') ||
+        m.contains('not enough');
+  }
+
+  // ---------------------------------------------------------------------------
+  // PULL
+  // ---------------------------------------------------------------------------
+  Future<void> _pullImpl(SyncResult r) async {
+    final client = Supabase.instance.client;
+    final db = await DbHelper.instance.db;
+    final hasLsq = await _hasColumn(db, 'bangles', 'last_server_quantity');
+
+    final st = await db
+        .query('sync_state', where: 'table_name = ?', whereArgs: ['bangles']);
+    final last = st.isEmpty ? 0 : (st.first['last_synced_at'] as int? ?? 0);
+    final since =
+        DateTime.fromMillisecondsSinceEpoch(last).toUtc().toIso8601String();
+
+    // Fetch every page first, then merge in one transaction.
+    const pageSize = 200;
+    final remote = <Map<String, dynamic>>[];
+    var from = 0;
+    while (true) {
+      final page = await client
+          .from('bangles')
+          .select()
+          .gt('updated_at', since)
+          .order('updated_at', ascending: true)
+          .order('id', ascending: true)
+          .range(from, from + pageSize - 1);
+      remote.addAll(page);
+      if (page.length < pageSize) break;
+      from += pageSize;
+    }
+    debugPrint('[sync] pull ${remote.length} rows');
+    if (remote.isEmpty) return;
+
+    var received = 0;
+    var maxUpdated = last;
+
+    await db.transaction((txn) async {
+      for (final row in remote) {
+        final remoteId = row['id'] as String?;
+        if (remoteId == null || remoteId.isEmpty) continue;
+
+        final updatedMs = _ms(row['updated_at']);
+        if (updatedMs > maxUpdated) maxUpdated = updatedMs;
+
+        final isDeleted = row['deleted_at'] != null;
+        final serverQty = (row['quantity'] as num?)?.toInt() ?? 0;
+        // Show the server number minus sales not yet sent from this phone.
+        final pending = await _pendingDelta(txn, remoteId);
+        final shownQty = max(0, serverQty + pending);
+        final newRemotePhoto = _remotePhoto(row, remoteId);
+        final embedding = _encodeEmbedding(row['image_embedding']);
+
+        final existing = await txn.query('bangles',
+            where: 'remote_id = ?', whereArgs: [remoteId], limit: 1);
+
+        if (existing.isEmpty) {
+          if (isDeleted) continue;
+          await txn.insert('bangles', {
+            'remote_id': remoteId,
+            'type': row['type'],
+            'color': row['color'],
+            'size': row['size'],
+            'unit': row['unit'],
+            'description': row['description'],
+            'imagePath': null,
+            'image_remote_path': newRemotePhoto,
+            'image_embedding': embedding,
+            'quantity': shownQty,
+            if (hasLsq) 'last_server_quantity': serverQty,
+            'added_by': row['added_by'],
+            'updated_at': updatedMs,
+            'is_dirty': 0,
+            'is_deleted': 0,
+            'createdAt': _ms(row['created_at']),
+          });
+          received++;
+          continue;
+        }
+
+        final local = existing.first;
+        final dirty = (local['is_dirty'] as int? ?? 0) == 1;
+
+        if (dirty) {
+          // Keep this phone's unsent edits, but follow the server for stock.
+          await txn.update(
+            'bangles',
+            {
+              'quantity': shownQty,
+              if (hasLsq) 'last_server_quantity': serverQty,
+            },
+            where: 'id = ?',
+            whereArgs: [local['id']],
+          );
+          continue;
+        }
+
+        final oldRemote = local['image_remote_path'] as String?;
+        final photo = (newRemotePhoto != null && newRemotePhoto.isNotEmpty)
+            ? newRemotePhoto
+            : oldRemote;
+        final photoChanged = oldRemote != null &&
+            oldRemote.isNotEmpty &&
+            photo != null &&
+            photo != oldRemote;
+
+        await txn.update(
+          'bangles',
+          {
+            'type': row['type'],
+            'color': row['color'],
+            'size': row['size'],
+            'unit': row['unit'],
+            'description': row['description'],
+            'image_remote_path': photo,
+            // Never copy another phone's file path. Only forget our own copy
+            // when the cloud photo really changed, so it downloads again.
+            if (photoChanged) 'imagePath': null,
+            'image_embedding': embedding,
+            'quantity': shownQty,
+            if (hasLsq) 'last_server_quantity': serverQty,
+            if (row['added_by'] != null) 'added_by': row['added_by'],
+            'updated_at': updatedMs,
+            'is_deleted': isDeleted ? 1 : 0,
+          },
+          where: 'id = ?',
+          whereArgs: [local['id']],
+        );
+        received++;
+      }
+
+      // Saved in the same transaction: only after the whole merge worked.
+      await txn.insert(
+        'sync_state',
+        {'table_name': 'bangles', 'last_synced_at': maxUpdated},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+
+    r.received += received;
+  }
+
+  // ---------------------------------------------------------------------------
+  // FIRST SYNC (existing local data)
+  // ---------------------------------------------------------------------------
+  Future<void> firstSync(
+      {void Function(int done, int total)? onProgress}) async {
     if (_running) return;
     _running = true;
     try {
-      final client = Supabase.instance.client;
       final db = await DbHelper.instance.db;
-      final rows = await db.query('bangles', where: 'is_dirty = 1');
-      final chunks = <List<Map<String, dynamic>>>[];
-      for (var i = 0; i < rows.length; i += 50) {
-        chunks
-            .add(rows.sublist(i, i + 50 > rows.length ? rows.length : i + 50));
+      final rows = await db.query('bangles', columns: ['id']);
+      final total = rows.length;
+      var done = 0;
+      for (final r in rows) {
+        await db.update('bangles', {'is_dirty': 1},
+            where: 'id = ?', whereArgs: [r['id']]);
+        done++;
+        onProgress?.call(done, total);
       }
-      for (final chunk in chunks) {
-        final payload = chunk.map((r) async {
-          final remoteId = r['remote_id'] as String;
-          final imagePath = r['imagePath'] as String?;
-          final imageRemotePath = r['image_remote_path'] as String?;
-          final embeddingJson = r['image_embedding'] as String?;
-          bool exists = false;
-          try {
-            final existing = await client
-                .from('bangles')
-                .select('id')
-                .eq('id', remoteId)
-                .maybeSingle();
-            exists = existing != null;
-          } catch (_) {}
-          final map = <String, dynamic>{
-            'id': remoteId,
-            'type': r['type'],
-            'color': r['color'],
-            'size': r['size'],
-            'unit': r['unit'],
-            'description': r['description'],
-            'image_path': imagePath == null || imagePath.isEmpty
-                ? null
-                : imageRemotePath ?? '$remoteId.jpg',
-            'image_embedding':
-                embeddingJson == null ? null : jsonDecode(embeddingJson),
-            'added_by': client.auth.currentUser?.id,
-            'updated_at': r['updated_at'] == null
-                ? null
-                : DateTime.fromMillisecondsSinceEpoch(r['updated_at'] as int)
-                    .toUtc()
-                    .toIso8601String(),
-            'deleted_at': (r['is_deleted'] as int? ?? 0) == 1
-                ? DateTime.now().toUtc().toIso8601String()
-                : null,
-          };
-          if (!exists) {
-            map['quantity'] = r['quantity'];
-          }
-          return map;
-        }).toList();
-        final resolved = await Future.wait(payload);
-        await client.from('bangles').upsert(resolved, onConflict: 'id');
-        for (final r in chunk) {
-          final id = r['id'] as int;
-          final imagePath = r['imagePath'] as String?;
-          final imageRemotePath = r['image_remote_path'] as String?;
-          if (imagePath != null &&
-              imagePath.isNotEmpty &&
-              (imageRemotePath == null || imageRemotePath.isEmpty)) {
-            final file = File(imagePath);
-            if (await file.exists()) {
-              final remotePath = '${r['remote_id']}.jpg';
-              await client.storage.from('bangle-images').upload(
-                  remotePath, file,
-                  fileOptions: const FileOptions(upsert: true));
-              await db.update(
-                'bangles',
-                {'image_remote_path': remotePath},
-                where: 'id = ?',
-                whereArgs: [id],
-              );
-            }
-          }
-          final before = await db.query('bangles',
-              columns: ['updated_at'], where: 'id = ?', whereArgs: [id]);
-          final beforeUa = before.isEmpty ? null : before.first['updated_at'];
-          final after = await db.query('bangles',
-              columns: ['updated_at'], where: 'id = ?', whereArgs: [id]);
-          final afterUa = after.isEmpty ? null : after.first['updated_at'];
-          if (beforeUa == afterUa) {
-            await db.update('bangles', {'is_dirty': 0},
-                where: 'id = ?', whereArgs: [id]);
-          }
-        }
-      }
+      await _pushImpl(SyncResult());
+      await db.insert(
+        'sync_state',
+        {
+          'table_name': 'first_sync',
+          'last_synced_at': DateTime.now().millisecondsSinceEpoch,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
     } finally {
       _running = false;
     }
   }
 
-  Future<void> pull() async {
-    final client = Supabase.instance.client;
-    final db = await DbHelper.instance.db;
-    final syncRows = await db
-        .query('sync_state', where: "table_name = ?", whereArgs: ['bangles']);
-    int last =
-        syncRows.isEmpty ? 0 : (syncRows.first['last_synced_at'] as int? ?? 0);
-    final remote = await client
-        .from('bangles')
-        .select()
-        .gt('updated_at',
-            DateTime.fromMillisecondsSinceEpoch(last).toUtc().toIso8601String())
-        .order('updated_at');
-    for (final r in remote) {
-      final remoteId = r['id'] as String;
-      final existing = await db
-          .query('bangles', where: 'remote_id = ?', whereArgs: [remoteId]);
-      final isDeleted = r['deleted_at'] != null;
-      final remoteImagePath =
-          _storageImagePath(r['image_path'] as String?, remoteId);
-      final embedding = _encodeEmbedding(r['image_embedding']);
-      if (existing.isEmpty) {
-        await db.insert('bangles', {
-          'remote_id': remoteId,
-          'type': r['type'],
-          'color': r['color'],
-          'size': r['size'],
-          'unit': r['unit'],
-          'description': r['description'],
-          'imagePath': '',
-          'image_remote_path': remoteImagePath,
-          'image_embedding': embedding,
-          'quantity': r['quantity'],
-          'added_by': r['added_by'],
-          'updated_at':
-              DateTime.parse(r['updated_at'] as String).millisecondsSinceEpoch,
-          'is_dirty': 0,
-          'is_deleted': isDeleted ? 1 : 0,
-          'createdAt':
-              DateTime.parse(r['created_at'] as String).millisecondsSinceEpoch,
-        });
-      } else {
-        final local = existing.first;
-        if ((local['is_dirty'] as int? ?? 0) == 1) continue;
-        await db.update(
-            'bangles',
-            {
-              'type': r['type'],
-              'color': r['color'],
-              'size': r['size'],
-              'unit': r['unit'],
-              'description': r['description'],
-              'imagePath': local['image_remote_path'] == remoteImagePath
-                  ? local['imagePath']
-                  : '',
-              'image_remote_path': remoteImagePath,
-              'image_embedding': embedding,
-              'quantity': r['quantity'],
-              'updated_at': DateTime.parse(r['updated_at'] as String)
-                  .millisecondsSinceEpoch,
-              'is_deleted': isDeleted ? 1 : 0,
-            },
-            where: 'id = ?',
-            whereArgs: [local['id']]);
-      }
-    }
-    if (remote.isNotEmpty) {
-      final maxUpdated = remote
-          .map((r) =>
-              DateTime.parse(r['updated_at'] as String).millisecondsSinceEpoch)
-          .reduce((a, b) => a > b ? a : b);
-      await db.insert(
-          'sync_state', {'table_name': 'bangles', 'last_synced_at': maxUpdated},
-          conflictAlgorithm: ConflictAlgorithm.replace);
-    }
-  }
-
-  Future<void> replayOutbox() async {
-    final client = Supabase.instance.client;
-    final db = await DbHelper.instance.db;
-    final rows = await db.query('outbox', orderBy: 'created_at ASC');
-    for (final r in rows) {
-      final remoteId = r['remote_id'] as String;
-      final delta = r['delta'] as int;
-      try {
-        await client
-            .rpc('adjust_stock', params: {'p_id': remoteId, 'p_delta': delta});
-        await db.delete('outbox', where: 'id = ?', whereArgs: [r['id']]);
-      } catch (e) {
-        await db.update(
-            'outbox', {'attempts': (r['attempts'] as int? ?? 0) + 1},
-            where: 'id = ?', whereArgs: [r['id']]);
-        // If insufficient stock, fetch real quantity and fix local
-        // (best-effort; message left to caller)
-      }
-    }
-  }
-
-  Future<void> firstSync(
-      {void Function(int done, int total)? onProgress}) async {
-    final db = await DbHelper.instance.db;
-    final rows = await db.query('bangles');
-    final total = rows.length;
-    var done = 0;
-    for (final r in rows) {
-      await db.update('bangles', {'is_dirty': 1},
-          where: 'id = ?', whereArgs: [r['id']]);
-      done++;
-      onProgress?.call(done, total);
-    }
-    await push();
-    await db.insert(
-        'sync_state',
-        {
-          'table_name': 'first_sync',
-          'last_synced_at': DateTime.now().millisecondsSinceEpoch
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace);
-  }
-
+  // ---------------------------------------------------------------------------
+  // PROFILES and PHOTOS
+  // ---------------------------------------------------------------------------
   Future<void> fetchProfiles() async {
     final client = Supabase.instance.client;
     final db = await DbHelper.instance.db;
@@ -271,35 +571,100 @@ class SyncService {
     return rows.first['username'] as String?;
   }
 
+  /// Returns the saved file path, or null if the download failed.
   Future<String?> downloadPhoto(String remotePath) async {
-    final client = Supabase.instance.client;
-    final bytes =
-        await client.storage.from('bangle-images').download(remotePath);
-    final dir = await getApplicationDocumentsDirectory();
-    final file = File(p.join(dir.path, p.basename(remotePath)));
-    await file.writeAsBytes(bytes);
-    return file.path;
+    try {
+      final bytes = await Supabase.instance.client.storage
+          .from('bangle-images')
+          .download(remotePath);
+      final dir = await getApplicationDocumentsDirectory();
+      final folder = Directory(p.join(dir.path, 'photos'));
+      if (!folder.existsSync()) folder.createSync(recursive: true);
+      final file = File(p.join(folder.path, p.basename(remotePath)));
+      await file.writeAsBytes(bytes, flush: true);
+      return file.path;
+    } catch (e) {
+      debugPrint('[photo] download FAILED $remotePath: $e');
+      return null;
+    }
   }
 
-  String? _storageImagePath(String? imagePath, String remoteId) {
-    if (imagePath == null || imagePath.isEmpty) return null;
-    if (p.basename(imagePath) != imagePath) return '$remoteId.jpg';
-    return imagePath;
+  // ---------------------------------------------------------------------------
+  // helpers
+  // ---------------------------------------------------------------------------
+  Future<int> _pendingCount() async {
+    final db = await DbHelper.instance.db;
+    final a = Sqflite.firstIntValue(
+            await db.rawQuery('SELECT COUNT(*) FROM bangles WHERE is_dirty = 1')) ??
+        0;
+    final b = Sqflite.firstIntValue(
+            await db.rawQuery('SELECT COUNT(*) FROM outbox')) ??
+        0;
+    return a + b;
+  }
+
+  Future<int> _pendingDelta(DatabaseExecutor ex, String remoteId,
+      {int? exceptOutboxId}) async {
+    final sql = exceptOutboxId == null
+        ? 'SELECT COALESCE(SUM(delta), 0) AS s FROM outbox WHERE remote_id = ?'
+        : 'SELECT COALESCE(SUM(delta), 0) AS s FROM outbox WHERE remote_id = ? AND id != ?';
+    final args = exceptOutboxId == null
+        ? <Object?>[remoteId]
+        : <Object?>[remoteId, exceptOutboxId];
+    final rows = await ex.rawQuery(sql, args);
+    return (rows.first['s'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<bool> _hasColumn(Database db, String table, String column) async {
+    final key = '$table.$column';
+    final cached = _colCache[key];
+    if (cached != null) return cached;
+    final info = await db.rawQuery('PRAGMA table_info($table)');
+    final has = info.any((c) => c['name'] == column);
+    _colCache[key] = has;
+    return has;
+  }
+
+  String? _remotePhoto(Map<String, dynamic> row, String remoteId) {
+    final direct = (row['image_remote_path'] as String?)?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+    // Old rows only have image_path (another phone's file path).
+    final legacy = row['image_path'] as String?;
+    if (legacy == null || legacy.isEmpty) return null;
+    if (p.basename(legacy) != legacy) return '$remoteId.jpg';
+    return legacy;
   }
 
   String? _encodeEmbedding(Object? embedding) {
     if (embedding == null) return null;
     if (embedding is String) return embedding;
-    if (embedding is! List) {
-      throw const FormatException('Remote bangle embedding must be an array');
+    try {
+      return jsonEncode(embedding);
+    } catch (_) {
+      return null;
     }
-    return jsonEncode(embedding);
   }
 
-  Future<void> sync() async {
-    await replayOutbox();
-    await push();
-    await pull();
-    await fetchProfiles();
+  int _ms(Object? value) {
+    if (value is String) {
+      final d = DateTime.tryParse(value);
+      if (d != null) return d.millisecondsSinceEpoch;
+    }
+    return DateTime.now().millisecondsSinceEpoch;
+  }
+
+  bool _isUuid(String? s) =>
+      s != null &&
+      RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+          .hasMatch(s);
+
+  String _uuidV4() {
+    final rnd = Random.secure();
+    final b = List<int>.generate(16, (_) => rnd.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    String h(int i) => b[i].toRadixString(16).padLeft(2, '0');
+    return '${h(0)}${h(1)}${h(2)}${h(3)}-${h(4)}${h(5)}-${h(6)}${h(7)}-'
+        '${h(8)}${h(9)}-${h(10)}${h(11)}${h(12)}${h(13)}${h(14)}${h(15)}';
   }
 }

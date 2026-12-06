@@ -405,7 +405,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return PopScope<bool>(
+      return PopScope<Bangle?>(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop || _popCommitted) return;

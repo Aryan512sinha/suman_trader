@@ -121,7 +121,8 @@ class _SellSheetState extends State<SellSheet> {
                     children: [
                       BangleImage(
                         path: widget.bangle.imagePath,
-                        width: 64,
+                        remotePath: widget.bangle.imageRemotePath,
+                        bangleId: widget.bangle.id,
                         height: 64,
                         borderRadius: BorderRadius.circular(12),
                         semanticLabel: '${widget.bangle.color} bangle photo',

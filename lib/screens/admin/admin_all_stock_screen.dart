@@ -56,7 +56,7 @@ class _AdminAllStockScreenState extends State<AdminAllStockScreen> {
                   itemBuilder: (_, i) {
                     final b = _items[i];
                     return ListTile(
-                      leading: BangleImage(path: b.imagePath, width: 48, height: 48),
+                      leading: BangleImage(path: b.imagePath, remotePath: b.imageRemotePath, bangleId: b.id, width: 48, height: 48),
                       title: Text('${b.type} · ${b.color} · ${b.size}'),
                       subtitle: Text('Added by ${_names[b.addedBy] ?? 'staff'}'),
                       trailing: Text('${b.quantity} ${b.unit}'),

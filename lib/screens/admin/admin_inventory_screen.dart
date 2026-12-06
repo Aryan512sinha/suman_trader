@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import '../../widgets/sync_button.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -297,6 +298,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
           ],
         ),
         actions: [
+          SyncButton(onDone: () async {}),
           IconButton(
             tooltip: 'Settings',
             onPressed: () => Navigator.of(context).push(
@@ -492,6 +494,8 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
                 borderRadius: BorderRadius.circular(10),
                 child: BangleImage(
                   path: bangle.imagePath,
+                  remotePath: bangle.imageRemotePath,
+                  bangleId: bangle.id,
                   thumbnail: true,
                   width: 64,
                   height: 72,

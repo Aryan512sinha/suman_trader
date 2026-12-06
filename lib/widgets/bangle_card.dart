@@ -50,7 +50,8 @@ class BangleCard extends StatelessWidget {
         children: [
           BangleImage(
             path: bangle.imagePath,
-            thumbnail: true,
+            remotePath: bangle.imageRemotePath,
+            bangleId: bangle.id,
             heroTag: heroTag,
             width: 76,
             height: 76,
@@ -131,6 +132,8 @@ class BangleCard extends StatelessWidget {
       children: [
         BangleImage(
           path: bangle.imagePath,
+          remotePath: bangle.imageRemotePath,
+          bangleId: bangle.id,
           thumbnail: true,
           heroTag: heroTag,
           width: double.infinity,
