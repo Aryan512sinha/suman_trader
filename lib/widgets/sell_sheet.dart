@@ -26,7 +26,12 @@ Future<int?> commitSale({
 }) async {
   if (validateSellQuantity(input, available) != null) return null;
   final qty = parseSellQuantity(input)!;
-  await DbHelper.instance.setQuantity(id, available - qty);
+  final remoteId = await DbHelper.instance.getRemoteId(id);
+  if (remoteId != null) {
+    await DbHelper.instance.sell(id, remoteId, -qty);
+  } else {
+    await DbHelper.instance.setQuantity(id, available - qty);
+  }
   return qty;
 }
 
@@ -116,7 +121,8 @@ class _SellSheetState extends State<SellSheet> {
                     children: [
                       BangleImage(
                         path: widget.bangle.imagePath,
-                        width: 64,
+                        remotePath: widget.bangle.imageRemotePath,
+                        bangleId: widget.bangle.id,
                         height: 64,
                         borderRadius: BorderRadius.circular(12),
                         semanticLabel: '${widget.bangle.color} bangle photo',

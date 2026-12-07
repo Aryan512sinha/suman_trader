@@ -15,6 +15,7 @@ import '../../utils/stock_filters.dart';
 import '../../widgets/bangle_card.dart';
 import '../../widgets/color_dot.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/sync_button.dart';
 import '../../widgets/photo_viewer.dart';
 import '../../widgets/sell_sheet.dart';
 import '../../widgets/shimmer_card.dart';
@@ -226,7 +227,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final hasItems = _stock.items.value.isNotEmpty;
-    return Scaffold(
+     return Scaffold(
       // One add button only: the empty state owns it when there is no stock.
       floatingActionButton: hasItems
           ? FloatingActionButton.extended(
@@ -390,6 +391,8 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
+        const SizedBox(width: 4),
+        SyncButton(onDone: _loadInitial),
         const SizedBox(width: 4),
         Semantics(
           button: true,

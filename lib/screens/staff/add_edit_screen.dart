@@ -5,10 +5,13 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../constants.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
+import '../../services/bangle_embedding_service.dart';
+import '../../sync/sync_service.dart';
 import '../../utils/custom_options.dart';
 import '../../utils/image_store.dart';
 import '../../widgets/bangle_image.dart';
@@ -16,8 +19,9 @@ import '../../widgets/color_dot.dart';
 
 class AddEditScreen extends StatefulWidget {
   final Bangle? bangle; // null = add new
+  final String addedBy;
 
-  const AddEditScreen({super.key, this.bangle});
+  const AddEditScreen({super.key, this.bangle, this.addedBy = 'staff'});
 
   @override
   State<AddEditScreen> createState() => _AddEditScreenState();
@@ -39,6 +43,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   late final ValueNotifier<String> _unit;
   late final ValueNotifier<String> _qtyText;
   late final ValueNotifier<String?> _imagePath;
+  late final ValueNotifier<List<double>?> _imageEmbedding;
 
   List<String> _savedColors = [];
   List<String> _savedSizes = [];
@@ -49,6 +54,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   String? _customError;
   String _initialSignature = '';
   bool _saving = false;
+  bool _processingPhoto = false;
   bool _popCommitted = false;
 
   int get _qtyValue => int.tryParse(_qtyText.value) ?? 0;
@@ -87,6 +93,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
     _size = ValueNotifier<String>(b?.size ?? kSizes.first);
     _unit = ValueNotifier<String>(b?.unit ?? kUnits.first);
     _imagePath = ValueNotifier<String?>(b?.imagePath);
+    _imageEmbedding = ValueNotifier<List<double>?>(b?.imageEmbedding);
     _desc.text = b?.description ?? '';
     _qtyController.text = b?.quantity.toString() ?? '1';
     _qtyText = ValueNotifier<String>(_qtyController.text);
@@ -108,6 +115,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
     _unit.dispose();
     _qtyText.dispose();
     _imagePath.dispose();
+    _imageEmbedding.dispose();
     super.dispose();
   }
 
@@ -213,6 +221,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
   }
 
   Future<void> _pickImage(ImageSource source) async {
+    if (_processingPhoto || _saving) return;
+    setState(() => _processingPhoto = true);
     try {
       final x = await _picker.pickImage(
         source: source,
@@ -223,15 +233,43 @@ class _AddEditScreenState extends State<AddEditScreen> {
       final dir = await getApplicationDocumentsDirectory();
       final saved = await File(x.path).copy(
           p.join(dir.path, '${DateTime.now().millisecondsSinceEpoch}.jpg'));
-      await createThumbnail(saved.path);
-      _imagePath.value = saved.path;
-      if (mounted) setState(() => _imageError = null);
-    } catch (_) {
+      try {
+        await createThumbnail(saved.path);
+        final embedding =
+            await BangleEmbeddingService.instance.embedFile(saved.path);
+        if (!mounted) {
+          await deleteImageFiles(saved.path);
+          return;
+        }
+        _imagePath.value = saved.path;
+        _imageEmbedding.value = embedding;
+        setState(() => _imageError = null);
+      } catch (error) {
+        await deleteImageFiles(saved.path);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+                content: Text('Could not analyze this bangle photo: $error')),
+          );
+        }
+      }
+    } on PlatformException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open the camera or gallery')),
+          SnackBar(
+              content:
+                  Text('Could not open camera or gallery: ${error.message}')),
         );
       }
+    } on FileSystemException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text('Could not save bangle photo: ${error.message}')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _processingPhoto = false);
     }
   }
 
@@ -267,6 +305,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   }
 
   Future<void> _save() async {
+    if (_saving || _processingPhoto) return;
     if (!_formKey.currentState!.validate()) return;
     final path = _imagePath.value;
     if (path == null) {
@@ -275,28 +314,66 @@ class _AddEditScreenState extends State<AddEditScreen> {
     }
 
     setState(() => _saving = true);
-    final b = Bangle(
-      id: widget.bangle?.id,
-      imagePath: path,
-      type: _type.value,
-      description: _desc.text.trim(),
-      color: _color.value,
-      size: _size.value,
-      unit: _unit.value,
-      quantity: _qtyValue,
-      createdAt: widget.bangle?.createdAt,
-    );
+    try {
+      final embedding = _imageEmbedding.value ??
+          await BangleEmbeddingService.instance.embedFile(path);
+      final b = Bangle(
+        id: widget.bangle?.id,
+        imagePath: path,
+        imageRemotePath: widget.bangle?.imagePath == path
+            ? widget.bangle?.imageRemotePath
+            : null,
+        imageEmbedding: embedding,
+        type: _type.value,
+        description: _desc.text.trim(),
+        color: _color.value,
+        size: _size.value,
+        unit: _unit.value,
+        quantity: _qtyValue,
+        createdAt: widget.bangle?.createdAt,
+        addedBy: widget.bangle?.addedBy ?? widget.addedBy,
+      );
+      late final Bangle saved;
+      if (widget.bangle == null) {
+        saved = b.copyWith(id: await DbHelper.instance.insert(b));
+      } else {
+        await DbHelper.instance.update(b);
+        final oldQty = widget.bangle!.quantity;
+        if (oldQty != _qtyValue) {
+          final remoteId =
+              await DbHelper.instance.getRemoteId(widget.bangle!.id!);
+          if (remoteId != null) {
+            await DbHelper.instance.enqueueDelta(remoteId, _qtyValue - oldQty);
+          }
+        }
+        final oldPath = widget.bangle!.imagePath;
+        if (oldPath != path) await deleteImageFiles(oldPath);
+        saved = b;
+      }
 
-    late final Bangle saved;
-    if (widget.bangle == null) {
-      saved = b.copyWith(id: await DbHelper.instance.insert(b));
-    } else {
-      await DbHelper.instance.update(b);
-      final oldPath = widget.bangle!.imagePath;
-      if (oldPath != path) await deleteImageFiles(oldPath);
-      saved = b;
+      if (Supabase.instance.isInitialized &&
+          Supabase.instance.client.auth.currentUser != null) {
+        try {
+          await SyncService.instance.push();
+        } catch (error) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Saved on this phone; cloud sync failed: $error'),
+              ),
+            );
+          }
+        }
+      }
+      _commitPop(saved);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save bangle: $error')),
+        );
+      }
     }
-    _commitPop(saved);
   }
 
   void _commitPop([Bangle? result]) {
@@ -328,7 +405,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return PopScope<bool>(
+      return PopScope<Bangle?>(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop || _popCommitted) return;
@@ -360,6 +437,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
                       heroTag: _heroTag,
                       height: _photoHeight,
                       error: _imageError,
+                      processing: _processingPhoto,
                       onTap: _showPickerSheet,
                     ),
                     const SizedBox(height: 20),
@@ -439,9 +517,21 @@ class _AddEditScreenState extends State<AddEditScreen> {
                   16 + MediaQuery.viewInsetsOf(context).bottom,
                 ),
                 child: FilledButton.icon(
-                  onPressed: _saving ? null : _save,
-                  icon: const Icon(Icons.save_outlined),
-                  label: const Text('Save'),
+                  onPressed: _saving || _processingPhoto ? null : _save,
+                  icon: _saving || _processingPhoto
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save_outlined),
+                  label: Text(
+                    _processingPhoto
+                        ? 'Analyzing photo...'
+                        : _saving
+                            ? 'Saving...'
+                            : 'Save',
+                  ),
                   style: FilledButton.styleFrom(
                       minimumSize: const Size.fromHeight(52)),
                 ),
@@ -498,6 +588,7 @@ class _PhotoField extends StatelessWidget {
     required this.heroTag,
     required this.height,
     required this.error,
+    required this.processing,
     required this.onTap,
   });
 
@@ -505,6 +596,7 @@ class _PhotoField extends StatelessWidget {
   final Object heroTag;
   final double height;
   final String? error;
+  final bool processing;
   final VoidCallback onTap;
 
   @override
@@ -548,6 +640,12 @@ class _PhotoField extends StatelessWidget {
                             height: height,
                             semanticLabel: 'Selected bangle photo',
                           ),
+                    foregroundDecoration: processing
+                        ? BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(20),
+                          )
+                        : null,
                   ),
                 ),
               ),

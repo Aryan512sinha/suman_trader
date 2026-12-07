@@ -7,6 +7,8 @@ import '../../widgets/auth_text_field.dart';
 import '../../widgets/recovery_code_dialog.dart';
 import '../../state/auth_session.dart';
 import '../../services/admin_auth_service.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../services/supabase_auth_service.dart';
 import '../../screens/staff/home_screen.dart';
 import '../../screens/admin/admin_home_screen.dart';
 import '../../screens/admin/forgot_password_screen.dart';
@@ -20,6 +22,7 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _auth = AdminAuthService();
+  final _supa = SupabaseAuthService();
 
   bool _isAdmin = true;
   bool _obscurePassword = true;
@@ -40,7 +43,8 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void initState() {
     super.initState();
-    _resolveAdmin();
+    _adminExists = true;
+    _checking = false;
   }
 
   @override
@@ -120,6 +124,21 @@ class _LoginScreenState extends State<LoginScreen> {
     });
     if (_usernameError != null || _passwordError != null) return;
 
+    try {
+      await _supa.signIn(username, password);
+      if (!mounted) return;
+      final role = await _supa.currentRole();
+      if (role == 'admin') {
+        _goAdminHome();
+        return;
+      }
+      setState(() => _formError = 'Role not admin ($role)');
+      return;
+    } catch (e) {
+      setState(() => _formError = 'Supabase: $e');
+      return;
+    }
+
     final outcome = await _auth.login(username: username, password: password);
     if (!mounted) return;
     switch (outcome) {
@@ -141,11 +160,41 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  void _continueAsStaff() {
-    AuthSession.instance.login(AppRole.staff);
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const HomeScreen()),
-    );
+  Future<void> _signInStaff() async {
+    final username = _usernameController.text.trim().toLowerCase();
+    final password = _passwordController.text;
+    try {
+      await Supabase.instance.client.auth.signInWithPassword(email: '$username@sumantraders.app', password: password);
+      final row = await Supabase.instance.client.from('profiles').select('role, disabled').eq('id', Supabase.instance.client.auth.currentUser!.id).maybeSingle();
+      if (row == null) {
+        await Supabase.instance.client.auth.signOut();
+        setState(() => _formError = 'No profile found');
+        return;
+      }
+      if (row['role'] != 'staff') {
+        await Supabase.instance.client.auth.signOut();
+        setState(() => _formError = 'This account is not a staff account');
+        return;
+      }
+      if (row['disabled'] == true) {
+        await Supabase.instance.client.auth.signOut();
+        setState(() => _formError = 'This account is disabled. Ask the admin');
+        return;
+      }
+      AuthSession.instance.login(AppRole.staff);
+      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const HomeScreen()));
+    } catch (e) {
+      final s = e.toString().toLowerCase();
+      if (s.contains('socket') || s.contains('host lookup') || s.contains('timeout')) {
+        setState(() => _formError = 'Connect to the internet to sign in the first time');
+      } else if (s.contains('invalid')) {
+        setState(() => _formError = 'Wrong username or password');
+      } else if (s.contains('42501')) {
+        setState(() => _formError = 'Permission denied (42501)');
+      } else {
+        setState(() => _formError = 'Wrong username or password');
+      }
+    }
   }
 
   Widget _segmentToggle() {
@@ -336,23 +385,18 @@ class _LoginScreenState extends State<LoginScreen> {
                       const SizedBox(height: 24),
                       if (_isAdmin)
                         _adminForm()
-                      else
-                        FilledButton(
-                          onPressed: _continueAsStaff,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: AppColors.darkGreen,
-                            foregroundColor: Colors.white,
-                            minimumSize: const Size.fromHeight(52),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
+                        else
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              AuthTextField(label: 'Username', controller: _usernameController, errorText: _usernameError),
+                              const SizedBox(height: 16),
+                              AuthTextField(label: 'Password', controller: _passwordController, obscureText: _obscurePassword, errorText: _passwordError, suffixIcon: AuthVisibilityToggle(obscure: _obscurePassword, onToggle: () => setState(() => _obscurePassword = !_obscurePassword))),
+                              const SizedBox(height: 20),
+                              FilledButton(onPressed: _signInStaff, child: const Text('Sign in')),
+                              if (_formError != null) _formErrorWidget(),
+                            ],
                           ),
-                          child: const Text(
-                            'Continue as Staff',
-                            style: TextStyle(
-                                fontSize: 16, fontWeight: FontWeight.w600),
-                          ),
-                        ),
                     ],
                   ),
                 ),

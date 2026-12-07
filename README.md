@@ -24,7 +24,7 @@ A local-first Flutter app for managing bangle wholesale stock on-device.
 - Pull-to-refresh, loading shimmer and staggered fade-in
 - Material 3 light/dark themes with bundled Poppins font (works fully offline)
 - Serif headings (Playfair Display) for brand titles
-- Local persistence using SQLite (`sqflite`); schema unchanged
+- Admin Settings includes Staff accounts management via Supabase (add, reset password, enable/disable)
 
 ## Tech Stack
 
