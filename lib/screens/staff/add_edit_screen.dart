@@ -32,7 +32,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
 
   final _formKey = GlobalKey<FormState>();
   final _desc = TextEditingController();
-  final _qtyController = TextEditingController(text: '1');
+  final _setsController = TextEditingController(text: '0');
+  final _boxesController = TextEditingController(text: '0');
   final _customInput = TextEditingController();
   final _customFocus = FocusNode();
   final _picker = ImagePicker();
@@ -40,8 +41,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
   late final ValueNotifier<String> _color;
   late final ValueNotifier<String> _type;
   late final ValueNotifier<String> _size;
-  late final ValueNotifier<String> _unit;
-  late final ValueNotifier<String> _qtyText;
+  late final ValueNotifier<String> _setsText;
+  late final ValueNotifier<String> _boxesText;
   late final ValueNotifier<String?> _imagePath;
   late final ValueNotifier<List<double>?> _imageEmbedding;
 
@@ -57,11 +58,12 @@ class _AddEditScreenState extends State<AddEditScreen> {
   bool _processingPhoto = false;
   bool _popCommitted = false;
 
-  int get _qtyValue => int.tryParse(_qtyText.value) ?? 0;
+  int get _setsValue => int.tryParse(_setsText.value) ?? 0;
+  int get _boxesValue => int.tryParse(_boxesText.value) ?? 0;
 
   String get _signature =>
-      '${_imagePath.value ?? ''}|${_desc.text}|${_qtyText.value}|'
-      '${_type.value}|${_color.value}|${_size.value}|${_unit.value}';
+      '${_imagePath.value ?? ''}|${_desc.text}|${_setsText.value}|${_boxesText.value}|'
+      '${_type.value}|${_color.value}|${_size.value}';
 
   bool get _dirty => !_saving && _signature != _initialSignature;
 
@@ -79,11 +81,6 @@ class _AddEditScreenState extends State<AddEditScreen> {
         if (_size.value.isNotEmpty) _size.value,
       ]);
 
-  List<String> get _units => <String>{
-        ...kUnits,
-        if (_unit.value.isNotEmpty) _unit.value,
-      }.toList();
-
   @override
   void initState() {
     super.initState();
@@ -91,43 +88,52 @@ class _AddEditScreenState extends State<AddEditScreen> {
     _type = ValueNotifier<String>(b?.type ?? kBangleTypes.first);
     _color = ValueNotifier<String>(b?.color ?? kColors.first);
     _size = ValueNotifier<String>(b?.size ?? kSizes.first);
-    _unit = ValueNotifier<String>(b?.unit ?? kUnits.first);
     _imagePath = ValueNotifier<String?>(b?.imagePath);
     _imageEmbedding = ValueNotifier<List<double>?>(b?.imageEmbedding);
     _desc.text = b?.description ?? '';
-    _qtyController.text = b?.quantity.toString() ?? '1';
-    _qtyText = ValueNotifier<String>(_qtyController.text);
+    _setsController.text = b?.sets.toString() ?? '0';
+    _boxesController.text = b?.boxes.toString() ?? '0';
+    _setsText = ValueNotifier<String>(_setsController.text);
+    _boxesText = ValueNotifier<String>(_boxesController.text);
     _initialSignature = _signature;
-    _qtyController.addListener(_syncQty);
+    _setsController.addListener(_syncSets);
+    _boxesController.addListener(_syncBoxes);
     _loadOptions();
   }
 
   @override
   void dispose() {
-    _qtyController.removeListener(_syncQty);
+    _setsController.removeListener(_syncSets);
+    _boxesController.removeListener(_syncBoxes);
     _desc.dispose();
-    _qtyController.dispose();
+    _setsController.dispose();
+    _boxesController.dispose();
     _customInput.dispose();
     _customFocus.dispose();
     _type.dispose();
     _color.dispose();
     _size.dispose();
-    _unit.dispose();
-    _qtyText.dispose();
+    _setsText.dispose();
+    _boxesText.dispose();
     _imagePath.dispose();
     _imageEmbedding.dispose();
     super.dispose();
   }
 
-  void _syncQty() {
-    if (_qtyText.value != _qtyController.text) {
-      _qtyText.value = _qtyController.text;
+  void _syncSets() {
+    if (_setsText.value != _setsController.text) {
+      _setsText.value = _setsController.text;
     }
   }
 
-  void _changeQty(int delta) {
-    final value = (_qtyValue + delta).clamp(0, 99999);
-    _qtyController.text = value.toString();
+  void _syncBoxes() {
+    if (_boxesText.value != _boxesController.text) {
+      _boxesText.value = _boxesController.text;
+    }
+  }
+
+  void _changeCount(TextEditingController controller, int current, int delta) {
+    controller.text = (current + delta).clamp(0, 99999).toString();
   }
 
   Future<void> _loadOptions() async {
@@ -307,6 +313,12 @@ class _AddEditScreenState extends State<AddEditScreen> {
   Future<void> _save() async {
     if (_saving || _processingPhoto) return;
     if (!_formKey.currentState!.validate()) return;
+    if (_setsValue + _boxesValue < 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Add at least one set or box.')),
+      );
+      return;
+    }
     final path = _imagePath.value;
     if (path == null) {
       setState(() => _imageError = 'Add a photo of the bangles');
@@ -328,8 +340,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
         description: _desc.text.trim(),
         color: _color.value,
         size: _size.value,
-        unit: _unit.value,
-        quantity: _qtyValue,
+        sets: _setsValue,
+        boxes: _boxesValue,
         createdAt: widget.bangle?.createdAt,
         addedBy: widget.bangle?.addedBy ?? widget.addedBy,
       );
@@ -338,14 +350,6 @@ class _AddEditScreenState extends State<AddEditScreen> {
         saved = b.copyWith(id: await DbHelper.instance.insert(b));
       } else {
         await DbHelper.instance.update(b);
-        final oldQty = widget.bangle!.quantity;
-        if (oldQty != _qtyValue) {
-          final remoteId =
-              await DbHelper.instance.getRemoteId(widget.bangle!.id!);
-          if (remoteId != null) {
-            await DbHelper.instance.enqueueDelta(remoteId, _qtyValue - oldQty);
-          }
-        }
         final oldPath = widget.bangle!.imagePath;
         if (oldPath != path) await deleteImageFiles(oldPath);
         saved = b;
@@ -405,7 +409,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-      return PopScope<Bangle?>(
+    return PopScope<Bangle?>(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop || _popCommitted) return;
@@ -484,10 +488,6 @@ class _AddEditScreenState extends State<AddEditScreen> {
                         ),
                         if (_editingOption == 'size') _customField('size'),
                         const SizedBox(height: 20),
-                        Text('Unit', style: theme.textTheme.bodySmall),
-                        const SizedBox(height: 8),
-                        _OptionChips(
-                            value: _unit, options: _units, presets: kUnits),
                       ],
                     ),
                     const SizedBox(height: 16),
@@ -495,12 +495,37 @@ class _AddEditScreenState extends State<AddEditScreen> {
                       context: context,
                       title: 'Stock',
                       children: [
-                        Text('Quantity', style: theme.textTheme.bodySmall),
+                        Text('Stock quantity',
+                            style: theme.textTheme.bodySmall),
                         const SizedBox(height: 8),
-                        _QuantityField(
-                          controller: _qtyController,
-                          value: _qtyText,
-                          onStep: _changeQty,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _QuantityField(
+                                label: 'Sets',
+                                controller: _setsController,
+                                value: _setsText,
+                                onStep: (delta) => _changeCount(
+                                  _setsController,
+                                  _setsValue,
+                                  delta,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: _QuantityField(
+                                label: 'Boxes',
+                                controller: _boxesController,
+                                value: _boxesText,
+                                onStep: (delta) => _changeCount(
+                                  _boxesController,
+                                  _boxesValue,
+                                  delta,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 20),
                         _NotesField(controller: _desc),
@@ -718,11 +743,13 @@ class _OptionChips extends StatelessWidget {
 
 class _QuantityField extends StatelessWidget {
   const _QuantityField({
+    required this.label,
     required this.controller,
     required this.value,
     required this.onStep,
   });
 
+  final String label;
   final TextEditingController controller;
   final ValueNotifier<String> value;
   final ValueChanged<int> onStep;
@@ -748,8 +775,8 @@ class _QuantityField extends StatelessWidget {
                 keyboardType: TextInputType.number,
                 textInputAction: TextInputAction.next,
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: const InputDecoration(hintText: 'Quantity'),
-                validator: _validateQuantity,
+                decoration: InputDecoration(labelText: label),
+                validator: _validateStockCount,
               ),
             ),
             const SizedBox(width: 8),
@@ -784,10 +811,10 @@ class _NotesField extends StatelessWidget {
   }
 }
 
-String? _validateQuantity(String? value) {
+String? _validateStockCount(String? value) {
   final qty = int.tryParse(value?.trim() ?? '');
   if (qty == null) return 'Enter a quantity';
-  if (qty < 1) return 'Quantity must be at least 1';
+  if (qty < 0) return 'Quantity cannot be negative';
   if (qty > 99999) return 'Quantity is too large';
   return null;
 }

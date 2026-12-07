@@ -27,11 +27,14 @@ class _AdminAllStockScreenState extends State<AdminAllStockScreen> {
 
   Future<void> _loadNames() async {
     final db = await DbHelper.instance.db;
-    await db.execute('CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)');
+    await db.execute(
+        'CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)');
     final rows = await db.query('profiles_cache');
     if (!mounted) return;
     setState(() {
-      _names = {for (final r in rows) r['id'] as String: r['username'] as String};
+      _names = {
+        for (final r in rows) r['id'] as String: r['username'] as String
+      };
     });
   }
 
@@ -48,20 +51,25 @@ class _AdminAllStockScreenState extends State<AdminAllStockScreen> {
   @override
   Widget build(BuildContext context) {
     return _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _items.isEmpty
-              ? EmptyState(title: 'No stock yet')
-              : ListView.builder(
-                  itemCount: _items.length,
-                  itemBuilder: (_, i) {
-                    final b = _items[i];
-                    return ListTile(
-                      leading: BangleImage(path: b.imagePath, remotePath: b.imageRemotePath, bangleId: b.id, width: 48, height: 48),
-                      title: Text('${b.type} · ${b.color} · ${b.size}'),
-                      subtitle: Text('Added by ${_names[b.addedBy] ?? 'staff'}'),
-                      trailing: Text('${b.quantity} ${b.unit}'),
-                    );
-                  },
-                );
+        ? const Center(child: CircularProgressIndicator())
+        : _items.isEmpty
+            ? EmptyState(title: 'No stock yet')
+            : ListView.builder(
+                itemCount: _items.length,
+                itemBuilder: (_, i) {
+                  final b = _items[i];
+                  return ListTile(
+                    leading: BangleImage(
+                        path: b.imagePath,
+                        remotePath: b.imageRemotePath,
+                        bangleId: b.id,
+                        width: 48,
+                        height: 48),
+                    title: Text('${b.type} · ${b.color} · ${b.size}'),
+                    subtitle: Text('Added by ${_names[b.addedBy] ?? 'staff'}'),
+                    trailing: Text('Sets ${b.sets} · Boxes ${b.boxes}'),
+                  );
+                },
+              );
   }
 }

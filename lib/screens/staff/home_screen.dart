@@ -138,22 +138,35 @@ class _HomeScreenState extends State<HomeScreen> {
     final input = await showSellSheet(context, b);
     if (input == null || !mounted) return;
 
-    final qty = await commitSale(
+    final sale = await commitStockSale(
       id: b.id!,
-      available: b.quantity,
-      input: input.toString(),
+      availableSets: b.sets,
+      availableBoxes: b.boxes,
+      setsInput: input.sets.toString(),
+      boxesInput: input.boxes.toString(),
     );
-    if (qty == null || !mounted) return;
+    if (sale == null || !mounted) return;
 
-    final remaining = b.quantity - qty;
+    final remainingSets = b.sets - sale.sets;
+    final remainingBoxes = b.boxes - sale.boxes;
     HapticFeedback.lightImpact();
-    _stock.setQuantity(b.id!, remaining);
+    _stock.setStock(
+      b.id!,
+      sets: remainingSets,
+      boxes: remainingBoxes,
+    );
 
     _showUndoSnack(
-      'Sold $qty ${b.unit} · $remaining left',
+      'Sold ${sale.sets} sets and ${sale.boxes} boxes · $remainingSets sets and $remainingBoxes boxes left',
       () async {
-        await DbHelper.instance.restoreQuantity(b.id!, b.quantity);
-        if (mounted) _stock.setQuantity(b.id!, b.quantity);
+        await DbHelper.instance.restoreStock(
+          b.id!,
+          sets: b.sets,
+          boxes: b.boxes,
+        );
+        if (mounted) {
+          _stock.setStock(b.id!, sets: b.sets, boxes: b.boxes);
+        }
       },
     );
   }
@@ -227,7 +240,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final hasItems = _stock.items.value.isNotEmpty;
-     return Scaffold(
+    return Scaffold(
       // One add button only: the empty state owns it when there is no stock.
       floatingActionButton: hasItems
           ? FloatingActionButton.extended(
@@ -266,7 +279,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   hasScrollBody: false,
                   child: EmptyState(
                     title: 'No bangles yet',
-                    message: 'Add your first item. Photos and stock stay on this device.',
+                    message:
+                        'Add your first item. Photos and stock stay on this device.',
                     buttonLabel: 'Add Stock',
                     onAction: () => _openForm(),
                   ),
@@ -443,7 +457,8 @@ class _HomeScreenState extends State<HomeScreen> {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: Column(
         children: [
-          _chipRow('Colour', _colorOptions, _colorFilter, showDots: true,
+          _chipRow('Colour', _colorOptions, _colorFilter,
+              showDots: true,
               onChanged: (v) => setState(() {
                     _colorFilter = v;
                     _applyFilters();

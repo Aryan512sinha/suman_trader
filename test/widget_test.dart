@@ -104,6 +104,118 @@ void main() {
     expect(after.firstWhere((b) => b.id == item.id).quantity, item.quantity);
   });
 
+  test('selling stock removes the requested sets and boxes separately',
+      () async {
+    final initial = (await DbHelper.instance.getAll())
+        .firstWhere((item) => item.description == 'Red set');
+    final bangle = initial.copyWith(sets: 4);
+    await DbHelper.instance.update(bangle);
+
+    final sold = await commitStockSale(
+      id: bangle.id!,
+      availableSets: bangle.sets,
+      availableBoxes: bangle.boxes,
+      setsInput: '2',
+      boxesInput: '3',
+    );
+    final updated = (await DbHelper.instance.getAll())
+        .firstWhere((item) => item.id == bangle.id);
+
+    expect(sold?.sets, 2);
+    expect(sold?.boxes, 3);
+    expect(updated.sets, bangle.sets - 2);
+    expect(updated.boxes, bangle.boxes - 3);
+  });
+
+  test('creating a bill saves the total and reduces inventory atomically',
+      () async {
+    final customerId = await DbHelper.instance.saveBillCustomer(
+      customerType: 'wholesaler',
+      name: 'Bill flow wholesaler',
+    );
+    final items = await DbHelper.instance.getAll();
+    final initial = items.firstWhere((item) => item.description == 'Red set');
+    final bangle = initial.copyWith(sets: 4);
+    await DbHelper.instance.update(bangle);
+
+    final billId = await DbHelper.instance.saveBill(
+      customerId: customerId,
+      customerType: 'wholesaler',
+      discountPercent: 10,
+      paidAmount: 20,
+      items: [
+        {
+          'bangle_id': bangle.id!,
+          'sets': 2,
+          'boxes': 1,
+          'unit_price': 25.0,
+        },
+      ],
+    );
+
+    final updated = (await DbHelper.instance.getAll())
+        .firstWhere((item) => item.id == bangle.id);
+    final billRows = await (await DbHelper.instance.db).query(
+      'local_bills',
+      where: 'id = ?',
+      whereArgs: [billId],
+    );
+    expect(updated.sets, bangle.sets - 2);
+    expect(updated.boxes, bangle.boxes - 1);
+    expect(billRows.single['subtotal'], 75.0);
+    expect(billRows.single['discount_percent'], 10.0);
+    expect(billRows.single['discount_amount'], 7.5);
+    expect(billRows.single['total'], 67.5);
+    expect(billRows.single['paid_amount'], 20.0);
+    expect(billRows.single['due_amount'], 47.5);
+  });
+
+  test('a failed bill does not reduce any stock', () async {
+    final customerId = await DbHelper.instance.saveBillCustomer(
+      customerType: 'retail',
+      name: 'Rollback retailer',
+    );
+    final items = await DbHelper.instance.getAll();
+    final red = items.firstWhere((item) => item.description == 'Red set');
+    final blue = items.firstWhere((item) => item.description == 'Blue set');
+
+    await expectLater(
+      DbHelper.instance.saveBill(
+        customerId: customerId,
+        customerType: 'retail',
+        items: [
+          {'bangle_id': red.id!, 'sets': 0, 'boxes': 2, 'unit_price': 10.0},
+          {'bangle_id': blue.id!, 'sets': 99, 'boxes': 0, 'unit_price': 10.0},
+        ],
+      ),
+      throwsA(isA<StateError>()),
+    );
+    final after = await DbHelper.instance.getAll();
+    expect(after.firstWhere((item) => item.id == red.id).sets, red.sets);
+    expect(after.firstWhere((item) => item.id == blue.id).boxes, blue.boxes);
+  });
+
+  test('retail and wholesale customers have separate dropdown lists', () async {
+    await DbHelper.instance.saveBillCustomer(
+      customerType: 'wholesaler',
+      name: 'Only wholesale customer',
+    );
+    await DbHelper.instance.saveBillCustomer(
+      customerType: 'retail',
+      name: 'Only retail customer',
+    );
+
+    final wholesalers = await DbHelper.instance.getBillCustomers('wholesaler');
+    final retailers = await DbHelper.instance.getBillCustomers('retail');
+    final wholesaleNames =
+        wholesalers.map((customer) => customer['name']).toList();
+    final retailNames = retailers.map((customer) => customer['name']).toList();
+    expect(wholesaleNames, contains('Only wholesale customer'));
+    expect(wholesaleNames, isNot(contains('Only retail customer')));
+    expect(retailNames, contains('Only retail customer'));
+    expect(retailNames, isNot(contains('Only wholesale customer')));
+  });
+
   testWidgets('home renders at 1.3x text scale without overflow',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
@@ -144,6 +256,25 @@ void main() {
     expect(find.text('Matching result'), findsOneWidget);
     expect(AppTheme.light.colorScheme.primary, AppColors.darkGreen);
 
+    await tester.tap(find.text('Bill').last);
+    await tester.pump();
+    expect(find.text('New Bill'), findsOneWidget);
+    expect(find.text('Select wholesaler'), findsOneWidget);
+    expect(find.text('Subtotal'), findsOneWidget);
+    expect(find.text('Discount %'), findsOneWidget);
+    expect(find.text('Paid'), findsOneWidget);
+    expect(find.text('Due'), findsOneWidget);
+
+    await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retailer').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Total amount'), findsOneWidget);
+    expect(find.text('Due'), findsNothing);
+    expect(find.text('Discount %'), findsNothing);
+
+    await tester.tap(find.text('Inventory').last);
+    await tester.pump();
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
@@ -271,12 +402,16 @@ void main() {
       size: kSizes.first,
       unit: kUnits.first,
       quantity: 1,
+      sets: 3,
+      boxes: 2,
       imageEmbedding: embedding,
     );
 
     final restored = Bangle.fromMap(item.toMap());
 
     expect(restored.imageEmbedding, embedding);
+    expect(restored.sets, 3);
+    expect(restored.boxes, 2);
   });
 
   test('cosine similarity ranks equal and orthogonal embeddings', () {

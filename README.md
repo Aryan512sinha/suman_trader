@@ -9,15 +9,18 @@ A local-first Flutter app for managing bangle wholesale stock on-device.
   - Admin: Username + Password (Show/Hide), "Login as Admin", "Forgot password?"
   - Staff: "Continue as Staff" enters the stock app directly (no password)
 - Admin has a dedicated inventory page; staff use the stock-management screen
-- Admin inventory filters by bangle type and provides a camera input area ready for AI matching
-- Add bangle stock items with photo, color, size, unit, quantity, and description
+- Admin inventory uses the bundled image model to find matching bangles; tapping **Sell** opens a new bill
+- Create wholesaler and retailer bills with separate customer lists, multiple stock items, and colour selection from matching stock variants
+- Wholesaler bills calculate subtotal, percentage discount, paid amount, and due; retailer bills show the total only
+- Saving a bill records it locally and deducts the selected colour's set and box counts from stock in one transaction
+- Add bangle stock items with photo, color, size, separate set and box quantities, and description
 - Capture a photo with camera or pick from gallery (`image_picker`), resized on the device
 - Store item images in the app documents directory for persistence
 - Photo-first cards with full-screen pinch-to-zoom viewing
 - Searchable stock list with horizontal color and size filter chips
 - List/grid browsing toggle (remembered for the session)
 - Swipe right to sell, swipe left to delete; both have Undo
-- Sell bottom sheet with stepper, quick amounts (1/5/10/All), live remaining count and validation
+- Sell bottom sheet with separate set/box counts, live remaining stock, and validation
 - Edit existing items, with a confirmation before discarding unsaved changes
 - In-stock / low-stock (<=5) / out-of-stock badges
 - Summary of item count, total quantity and low-stock count
@@ -115,6 +118,10 @@ flutter run -d <device_id>
 ```
 
 You can also select the device in Android Studio and press **Run**.
+
+### Supabase stock-count update
+
+Before syncing this update, run `supabase/migrations/20261207_separate_stock_counts.sql` in the Supabase SQL Editor. It adds separate `sets` and `boxes` stock counts, migrates existing stock using its saved unit, and installs the dimension-aware stock adjustment RPC.
 
 ### Build Debug APK
 
