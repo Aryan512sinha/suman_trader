@@ -17,7 +17,7 @@ class DbHelper {
   Future<Database> get db async {
     _db ??= await openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 9,
+      version: 10,
       onCreate: (d, v) async {
         await d.execute('''
           CREATE TABLE bangles(
@@ -70,13 +70,15 @@ class DbHelper {
           await d.execute(
               '''CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)''');
         }
-        if (oldVersion < 9) {
-          await d
-              .execute('ALTER TABLE bangles ADD COLUMN image_embedding TEXT');
+        if (oldVersion < 10) {
+          await d.execute(
+              '''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
         }
       },
     );
-    return _db!;
+     await _db!.execute(
+         '''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
+     return _db!;
   }
 
   static Future<void> _createAdminTable(Database d) => d.execute('''
