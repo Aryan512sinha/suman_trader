@@ -2,6 +2,7 @@ import 'package:bangle_stock/constants.dart';
 import 'package:bangle_stock/main.dart';
 import 'package:bangle_stock/db/db_helper.dart';
 import 'package:bangle_stock/models/bangle.dart';
+import 'package:bangle_stock/models/box_inventory.dart';
 import 'package:bangle_stock/screens/auth/login_screen.dart';
 import 'package:bangle_stock/screens/admin/admin_home_screen.dart';
 import 'package:bangle_stock/services/bangle_embedding_service.dart';
@@ -60,6 +61,8 @@ void main() {
 
   setUp(() async {
     final db = await DbHelper.instance.db;
+    await db.delete('box_sale_outbox');
+    await db.delete('box_inventory');
     await db.delete('bangles');
     for (final item in _seedItems()) {
       await DbHelper.instance.insert(item);
@@ -170,6 +173,102 @@ void main() {
     expect(billRows.single['due_amount'], 47.5);
   });
 
+  test('loose box sale opens a box and preserves its remaining variants',
+      () async {
+    final customerId = await DbHelper.instance.saveBillCustomer(
+      customerType: 'wholesaler',
+      name: 'Box inventory wholesaler',
+    );
+    final bangleId = await DbHelper.instance.createBoxInventory(
+      cover: Bangle(
+        imagePath: 'assorted.jpg',
+        type: 'Churi',
+        description: 'Assorted box',
+        color: 'Red',
+        size: "2'4",
+      ),
+      sealedBoxes: 2,
+      variants: const [
+        BoxVariant(color: 'Red', size: "2'4", setsPerBox: 1),
+        BoxVariant(color: 'Blue', size: "2'6", setsPerBox: 2),
+      ],
+    );
+    final inventory = await DbHelper.instance.getBoxInventory(bangleId);
+    final looseBill = await DbHelper.instance.saveBill(
+      customerId: customerId,
+      customerType: 'wholesaler',
+      items: [
+        {
+          'bangle_id': bangleId,
+          'box_inventory_id': inventory!.id,
+          'sale_mode': 'loose',
+          'quantity': 1,
+          'color': 'Red',
+          'size': "2'4",
+          'sets': 1,
+          'boxes': 0,
+          'unit_price': 20.0,
+        },
+      ],
+    );
+
+    final opened = await DbHelper.instance.getBoxInventory(bangleId);
+    final stock = (await DbHelper.instance.getAll())
+        .firstWhere((item) => item.id == bangleId);
+    expect(looseBill, greaterThan(0));
+    expect(opened!.sealedBoxes, 1);
+    expect(opened.totalOpenBoxes, 1);
+    expect(opened.openBoxes.single.contents[0].remainingSets, 0);
+    expect(opened.openBoxes.single.contents[1].remainingSets, 2);
+    expect(stock.sets, 5);
+    expect(stock.boxes, 1);
+
+    await expectLater(
+      DbHelper.instance.saveBill(
+        customerId: customerId,
+        customerType: 'wholesaler',
+        items: [
+          {
+            'bangle_id': bangleId,
+            'box_inventory_id': opened.id,
+            'sale_mode': 'box',
+            'quantity': 2,
+            'sets': 0,
+            'boxes': 2,
+            'unit_price': 100.0,
+          },
+        ],
+      ),
+      throwsA(isA<StateError>()),
+    );
+    final unchanged = await DbHelper.instance.getBoxInventory(bangleId);
+    expect(unchanged!.sealedBoxes, 1);
+    expect(unchanged.totalOpenBoxes, 1);
+
+    await DbHelper.instance.saveBill(
+      customerId: customerId,
+      customerType: 'wholesaler',
+      items: [
+        {
+          'bangle_id': bangleId,
+          'box_inventory_id': unchanged.id,
+          'sale_mode': 'box',
+          'quantity': 1,
+          'sets': 0,
+          'boxes': 1,
+          'unit_price': 100.0,
+        },
+      ],
+    );
+    final afterBoxSale = await DbHelper.instance.getBoxInventory(bangleId);
+    final afterBoxStock = (await DbHelper.instance.getAll())
+        .firstWhere((item) => item.id == bangleId);
+    expect(afterBoxSale!.sealedBoxes, 0);
+    expect(afterBoxSale.totalOpenBoxes, 1);
+    expect(afterBoxStock.sets, 2);
+    expect(afterBoxStock.boxes, 0);
+  });
+
   test('a failed bill does not reduce any stock', () async {
     final customerId = await DbHelper.instance.saveBillCustomer(
       customerType: 'retail',
@@ -268,7 +367,10 @@ void main() {
     await tester.tap(find.byType(DropdownButtonFormField<String>).first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Retailer').last);
-    await tester.pumpAndSettle();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    await tester.pump();
     expect(find.text('Total amount'), findsOneWidget);
     expect(find.text('Due'), findsNothing);
     expect(find.text('Discount %'), findsNothing);

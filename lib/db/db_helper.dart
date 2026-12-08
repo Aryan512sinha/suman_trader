@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../constants.dart';
 import '../models/bangle.dart';
+import '../models/box_inventory.dart';
 
 class DbHelper {
   DbHelper._();
@@ -17,7 +18,7 @@ class DbHelper {
   Future<Database> get db async {
     _db ??= await openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 12,
+      version: 14,
       onCreate: (d, v) async {
         await d.execute('''
           CREATE TABLE bangles(
@@ -38,6 +39,8 @@ class DbHelper {
         await d.execute(
             '''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, delta_sets INTEGER NOT NULL DEFAULT 0, delta_boxes INTEGER NOT NULL DEFAULT 0, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
         await _createBillingTables(d);
+        await _createBoxInventoryTables(d);
+        await _createBoxSaleOutbox(d);
       },
       onUpgrade: (d, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createAdminTable(d);
@@ -129,6 +132,20 @@ class DbHelper {
             SET subtotal = total, due_amount = total
           ''');
         }
+        if (oldVersion < 13) {
+          await _createBoxInventoryTables(d);
+          await d.execute('''
+            INSERT OR IGNORE INTO box_inventory(
+              id, bangle_id, sealed_boxes, configured, recipe_json,
+              open_boxes_json, updated_at, is_dirty, is_deleted
+            )
+            SELECT 'legacy:' || id, id, boxes, 0, '[]', '[]',
+                   COALESCE(updated_at, createdAt, 0), 1, 0
+            FROM bangles
+            WHERE boxes > 0 AND is_deleted = 0
+          ''');
+        }
+        if (oldVersion < 14) await _createBoxSaleOutbox(d);
       },
     );
     return _db!;
@@ -188,6 +205,365 @@ class DbHelper {
         unit_price REAL NOT NULL,
         line_total REAL NOT NULL
       )''');
+  }
+
+  static Future<void> _createBoxInventoryTables(DatabaseExecutor d) async {
+    await d.execute('''
+      CREATE TABLE IF NOT EXISTS box_inventory(
+        id TEXT PRIMARY KEY,
+        remote_id TEXT UNIQUE,
+        bangle_id INTEGER NOT NULL UNIQUE,
+        sealed_boxes INTEGER NOT NULL DEFAULT 0,
+        configured INTEGER NOT NULL DEFAULT 0,
+        recipe_json TEXT NOT NULL DEFAULT '[]',
+        open_boxes_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL,
+        is_dirty INTEGER NOT NULL DEFAULT 1,
+        is_deleted INTEGER NOT NULL DEFAULT 0
+      )''');
+  }
+
+  static Future<void> _createBoxSaleOutbox(DatabaseExecutor d) => d.execute('''
+    CREATE TABLE IF NOT EXISTS box_sale_outbox(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      operation_id TEXT NOT NULL UNIQUE,
+      box_inventory_id TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      color TEXT,
+      size TEXT,
+      quantity INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0
+    )''');
+
+  Future<int> createBoxInventory({
+    required Bangle cover,
+    required int sealedBoxes,
+    required List<BoxVariant> variants,
+  }) async {
+    if (sealedBoxes < 1 ||
+        variants.isEmpty ||
+        variants.any((v) =>
+            v.color.trim().isEmpty ||
+            v.size.trim().isEmpty ||
+            v.setsPerBox < 1)) {
+      throw ArgumentError('A box needs a positive quantity of each variant.');
+    }
+    final recipe = <String, int>{};
+    for (final variant in variants) {
+      final key = '${variant.color.trim()}\\u001f${variant.size.trim()}';
+      recipe.update(key, (value) => value + variant.setsPerBox,
+          ifAbsent: () => variant.setsPerBox);
+    }
+    final normalized = recipe.entries.map((entry) {
+      final parts = entry.key.split('\\u001f');
+      return BoxVariant(
+        color: parts[0],
+        size: parts[1],
+        setsPerBox: entry.value,
+      );
+    }).toList();
+    final d = await db;
+    return d.transaction((txn) async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final map = cover.toMap()
+        ..remove('id')
+        ..['boxes'] = sealedBoxes
+        ..['sets'] = sealedBoxes *
+            normalized.fold<int>(
+                0, (total, variant) => total + variant.setsPerBox)
+        ..['quantity'] = sealedBoxes *
+                normalized.fold<int>(
+                    0, (total, variant) => total + variant.setsPerBox) +
+            sealedBoxes;
+      map['remote_id'] = _uuid();
+      map['updated_at'] = now;
+      map['is_dirty'] = 1;
+      map['is_deleted'] = 0;
+      final bangleId = await txn.insert('bangles', map);
+      await txn.insert('box_inventory', {
+        'id': _uuid(),
+        'remote_id': _uuid(),
+        'bangle_id': bangleId,
+        'sealed_boxes': sealedBoxes,
+        'configured': 1,
+        'recipe_json': jsonEncode(normalized.map((v) => v.toJson()).toList()),
+        'open_boxes_json': '[]',
+        'updated_at': now,
+        'is_dirty': 1,
+        'is_deleted': 0,
+      });
+      return bangleId;
+    });
+  }
+
+  Future<BoxInventory?> getBoxInventory(int bangleId) async {
+    final rows = await (await db).query(
+      'box_inventory',
+      where: 'bangle_id = ? AND is_deleted = 0',
+      whereArgs: [bangleId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    final recipeJson = jsonDecode(row['recipe_json'] as String) as List;
+    final openJson = jsonDecode(row['open_boxes_json'] as String) as List;
+    final openBoxes = openJson.map((raw) {
+      final box = Map<String, dynamic>.from(raw as Map);
+      final contents = (box['contents'] as List).map((rawContent) {
+        final content = Map<String, dynamic>.from(rawContent as Map);
+        return BoxVariant(
+          color: content['color'] as String,
+          size: content['size'] as String,
+          setsPerBox: 0,
+          remainingSets: (content['sets_left'] as num).toInt(),
+        );
+      }).toList();
+      return OpenStockBox(
+        id: box['id'] as String,
+        contents: contents,
+      );
+    }).toList();
+    return BoxInventory(
+      id: row['id'] as String,
+      bangleId: bangleId,
+      sealedBoxes: row['sealed_boxes'] as int,
+      configured: row['configured'] == 1,
+      variants: recipeJson
+          .map((raw) => BoxVariant.fromJson(Map<String, dynamic>.from(raw)))
+          .toList(),
+      openBoxes: openBoxes,
+    );
+  }
+
+  Future<void> setBoxRecipe({
+    required int bangleId,
+    required List<BoxVariant> variants,
+  }) async {
+    if (variants.isEmpty ||
+        variants.any((v) =>
+            v.color.trim().isEmpty ||
+            v.size.trim().isEmpty ||
+            v.setsPerBox < 1)) {
+      throw ArgumentError('Every box needs at least one valid variant.');
+    }
+    final grouped = <String, BoxVariant>{};
+    for (final variant in variants) {
+      final key = '${variant.color.trim()}\\u001f${variant.size.trim()}';
+      final previous = grouped[key];
+      grouped[key] = BoxVariant(
+        color: variant.color.trim(),
+        size: variant.size.trim(),
+        setsPerBox: variant.setsPerBox + (previous?.setsPerBox ?? 0),
+      );
+    }
+    final d = await db;
+    await d.transaction((txn) async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final existing = await txn.query(
+        'box_inventory',
+        where: 'bangle_id = ? AND is_deleted = 0',
+        whereArgs: [bangleId],
+        limit: 1,
+      );
+      if (existing.isEmpty) throw StateError('Box stock was not found.');
+      final row = existing.single;
+      final open = jsonDecode(row['open_boxes_json'] as String) as List;
+      if (open.isNotEmpty) {
+        throw StateError('Cannot change a recipe while boxes are open.');
+      }
+      final recipe = grouped.values.toList();
+      final boxes = row['sealed_boxes'] as int;
+      final setsPerBox =
+          recipe.fold<int>(0, (total, variant) => total + variant.setsPerBox);
+      final bangleRows = await txn.query(
+        'bangles',
+        columns: ['sets', 'remote_id'],
+        where: 'id = ?',
+        whereArgs: [bangleId],
+        limit: 1,
+      );
+      final currentSets = bangleRows.single['sets'] as int;
+      final newSets = currentSets + boxes * setsPerBox;
+      final remoteId = bangleRows.single['remote_id'] as String?;
+      if (remoteId != null && remoteId.isNotEmpty && boxes * setsPerBox > 0) {
+        await _enqueueStockDelta(
+          txn,
+          remoteId: remoteId,
+          setsDelta: boxes * setsPerBox,
+          boxesDelta: 0,
+          createdAt: now,
+        );
+      }
+      await txn.update(
+        'box_inventory',
+        {
+          'configured': 1,
+          'recipe_json': jsonEncode(recipe.map((v) => v.toJson()).toList()),
+          'updated_at': now,
+          'is_dirty': 1,
+        },
+        where: 'bangle_id = ?',
+        whereArgs: [bangleId],
+      );
+      await txn.update(
+        'bangles',
+        {
+          'sets': newSets,
+          'quantity': newSets + boxes,
+          'updated_at': now,
+          'is_dirty': 1,
+        },
+        where: 'id = ?',
+        whereArgs: [bangleId],
+      );
+    });
+  }
+
+  Future<void> sellBoxStock({
+    required int bangleId,
+    required String mode,
+    String? color,
+    String? size,
+    required int quantity,
+  }) async {
+    if ((mode != 'loose' && mode != 'box') || quantity < 1) {
+      throw ArgumentError('Invalid box sale.');
+    }
+    if (mode == 'loose' && (color == null || size == null)) {
+      throw ArgumentError('Choose the loose-set colour and size.');
+    }
+    final d = await db;
+    await d.transaction((txn) async {
+      final groups = await txn.query(
+        'box_inventory',
+        where: 'bangle_id = ? AND is_deleted = 0',
+        whereArgs: [bangleId],
+        limit: 1,
+      );
+      if (groups.isEmpty) throw StateError('Box inventory was not found.');
+      final group = groups.single;
+      if (group['configured'] != 1) {
+        throw StateError('Staff must enter this box’s contents first.');
+      }
+      final recipe = (jsonDecode(group['recipe_json'] as String) as List)
+          .map((raw) => Map<String, dynamic>.from(raw as Map))
+          .toList();
+      var sealed = group['sealed_boxes'] as int;
+      final openBoxes = (jsonDecode(group['open_boxes_json'] as String) as List)
+          .map((raw) => Map<String, dynamic>.from(raw as Map))
+          .toList();
+      var setsDelta = 0;
+      if (mode == 'box') {
+        if (quantity > sealed) {
+          throw StateError('Only $sealed sealed boxes are available.');
+        }
+        sealed -= quantity;
+        setsDelta = -recipe.fold<int>(
+          0,
+          (sum, variant) =>
+              sum + (variant['sets_per_box'] as num).toInt() * quantity,
+        );
+      } else {
+        for (var sold = 0; sold < quantity; sold++) {
+          var boxIndex = openBoxes.indexWhere((box) {
+            final contents = (box['contents'] as List)
+                .map((raw) => Map<String, dynamic>.from(raw as Map));
+            return contents.any((entry) =>
+                entry['color'] == color &&
+                entry['size'] == size &&
+                (entry['sets_left'] as num).toInt() > 0);
+          });
+          if (boxIndex < 0) {
+            if (sealed < 1) {
+              throw StateError(
+                'No open or sealed box has a $color $size set remaining.',
+              );
+            }
+            sealed--;
+            openBoxes.add({
+              'id': _uuid(),
+              'contents': [
+                for (final variant in recipe)
+                  {
+                    'color': variant['color'],
+                    'size': variant['size'],
+                    'sets_left': variant['sets_per_box'],
+                  },
+              ],
+            });
+            boxIndex = openBoxes.length - 1;
+          }
+          final box = openBoxes[boxIndex];
+          final contents = (box['contents'] as List)
+              .map((raw) => Map<String, dynamic>.from(raw as Map))
+              .toList();
+          final contentIndex = contents.indexWhere((entry) =>
+              entry['color'] == color &&
+              entry['size'] == size &&
+              (entry['sets_left'] as num).toInt() > 0);
+          if (contentIndex < 0) {
+            throw StateError('The selected set is not in this box.');
+          }
+          contents[contentIndex]['sets_left'] =
+              (contents[contentIndex]['sets_left'] as num).toInt() - 1;
+          box['contents'] = contents;
+          setsDelta--;
+        }
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final remainingSets = (await txn.query('bangles',
+              columns: ['sets'], where: 'id = ?', whereArgs: [bangleId]))
+          .single['sets'] as int;
+      final updatedSets = remainingSets + setsDelta;
+      final bangleRows = await txn.query(
+        'bangles',
+        columns: ['boxes', 'remote_id'],
+        where: 'id = ?',
+        whereArgs: [bangleId],
+        limit: 1,
+      );
+      await txn.update(
+        'box_inventory',
+        {
+          'sealed_boxes': sealed,
+          'open_boxes_json': jsonEncode(openBoxes),
+          'updated_at': now,
+          'is_dirty': 1,
+        },
+        where: 'id = ?',
+        whereArgs: [group['id']],
+      );
+      await txn.update(
+        'bangles',
+        {
+          'sets': updatedSets,
+          'boxes': sealed,
+          'quantity': updatedSets + sealed,
+          'updated_at': now,
+          'is_dirty': 1,
+        },
+        where: 'id = ?',
+        whereArgs: [bangleId],
+      );
+      final remoteId = bangleRows.single['remote_id'] as String?;
+      final groupRemoteId = group['remote_id'] as String?;
+      if (remoteId != null &&
+          remoteId.isNotEmpty &&
+          groupRemoteId != null &&
+          groupRemoteId.isNotEmpty) {
+        await txn.insert('box_sale_outbox', {
+          'operation_id': _uuid(),
+          'box_inventory_id': group['id'],
+          'mode': mode,
+          'color': color,
+          'size': size,
+          'quantity': quantity,
+          'created_at': now,
+          'attempts': 0,
+        });
+      }
+    });
   }
 
   Future<List<Map<String, Object?>>> getBillCustomers(
@@ -289,6 +665,45 @@ class DbHelper {
         final sets = item['sets'];
         final boxes = item['boxes'];
         final unitPrice = item['unit_price'];
+        final boxInventoryId = item['box_inventory_id'];
+        if (boxInventoryId is String) {
+          final mode = item['sale_mode'];
+          final quantity = item['quantity'];
+          final color = item['color'];
+          final size = item['size'];
+          if (bangleId is! int ||
+              (mode != 'loose' && mode != 'box') ||
+              quantity is! int ||
+              quantity < 1 ||
+              unitPrice is! num ||
+              !unitPrice.isFinite ||
+              unitPrice < 0 ||
+              (mode == 'loose' && (color is! String || size is! String))) {
+            throw ArgumentError('Box bill item quantity or price is invalid.');
+          }
+          final sale = await _applyBoxSale(
+            txn,
+            bangleId: bangleId,
+            mode: mode as String,
+            color: color as String?,
+            size: size as String?,
+            quantity: quantity,
+            expectedGroupId: boxInventoryId,
+          );
+          final lineTotal = quantity * unitPrice.toDouble();
+          total += lineTotal;
+          prepared.add({
+            'bangle_id': bangleId,
+            'sets': mode == 'loose' ? quantity : 0,
+            'boxes': mode == 'box' ? quantity : 0,
+            'unit_price': unitPrice.toDouble(),
+            'line_total': lineTotal,
+            'description': sale['description'],
+            'color': mode == 'loose' ? color : 'Assorted',
+            'size': mode == 'loose' ? size : 'Assorted',
+          });
+          continue;
+        }
         if (bangleId is! int ||
             sets is! int ||
             boxes is! int ||
@@ -439,6 +854,141 @@ class DbHelper {
     if (sets > 0 && boxes > 0) return 'Set + Box';
     if (sets > 0) return 'Set';
     return 'Box';
+  }
+
+  Future<Map<String, Object?>> _applyBoxSale(
+    Transaction txn, {
+    required int bangleId,
+    required String mode,
+    required String? color,
+    required String? size,
+    required int quantity,
+    required String expectedGroupId,
+  }) async {
+    final rows = await txn.query(
+      'box_inventory',
+      where: 'bangle_id = ? AND is_deleted = 0',
+      whereArgs: [bangleId],
+      limit: 1,
+    );
+    if (rows.isEmpty) throw StateError('Box stock was not found.');
+    final group = rows.single;
+    if (group['id'] != expectedGroupId) {
+      throw StateError('Box inventory changed. Reload the bill and try again.');
+    }
+    if (group['configured'] != 1) {
+      throw StateError('Staff must enter this box’s contents first.');
+    }
+    final recipe = (jsonDecode(group['recipe_json'] as String) as List)
+        .map((raw) => Map<String, dynamic>.from(raw as Map))
+        .toList();
+    var sealed = group['sealed_boxes'] as int;
+    final openBoxes = (jsonDecode(group['open_boxes_json'] as String) as List)
+        .map((raw) => Map<String, dynamic>.from(raw as Map))
+        .toList();
+    var setsDelta = 0;
+    if (mode == 'box') {
+      if (quantity > sealed) throw StateError('Not enough sealed boxes.');
+      sealed -= quantity;
+      setsDelta = -recipe.fold<int>(
+        0,
+        (sum, v) => sum + (v['sets_per_box'] as num).toInt() * quantity,
+      );
+    } else {
+      for (var sold = 0; sold < quantity; sold++) {
+        var index = openBoxes.indexWhere((box) {
+          final contents = (box['contents'] as List)
+              .map((raw) => Map<String, dynamic>.from(raw as Map));
+          return contents.any((entry) =>
+              entry['color'] == color &&
+              entry['size'] == size &&
+              (entry['sets_left'] as num).toInt() > 0);
+        });
+        if (index < 0) {
+          if (sealed < 1) {
+            throw StateError('No matching set remains in a box.');
+          }
+          sealed--;
+          openBoxes.add({
+            'id': _uuid(),
+            'contents': [
+              for (final v in recipe)
+                {
+                  'color': v['color'],
+                  'size': v['size'],
+                  'sets_left': v['sets_per_box'],
+                },
+            ],
+          });
+          index = openBoxes.length - 1;
+        }
+        final box = openBoxes[index];
+        final contents = (box['contents'] as List)
+            .map((raw) => Map<String, dynamic>.from(raw as Map))
+            .toList();
+        final at = contents.indexWhere((entry) =>
+            entry['color'] == color &&
+            entry['size'] == size &&
+            (entry['sets_left'] as num).toInt() > 0);
+        if (at < 0) throw StateError('The selected variant is not available.');
+        contents[at]['sets_left'] =
+            (contents[at]['sets_left'] as num).toInt() - 1;
+        box['contents'] = contents;
+        setsDelta--;
+      }
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final bangleRows = await txn.query(
+      'bangles',
+      columns: ['sets', 'boxes', 'remote_id', 'description'],
+      where: 'id = ? AND is_deleted = 0',
+      whereArgs: [bangleId],
+      limit: 1,
+    );
+    if (bangleRows.isEmpty) throw StateError('Box stock no longer exists.');
+    final bangle = bangleRows.single;
+    final newSets = (bangle['sets'] as int) + setsDelta;
+    if (newSets < 0) throw StateError('Not enough sets remain in this box.');
+    await txn.update(
+      'box_inventory',
+      {
+        'sealed_boxes': sealed,
+        'open_boxes_json': jsonEncode(openBoxes),
+        'updated_at': now,
+        'is_dirty': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [group['id']],
+    );
+    await txn.update(
+      'bangles',
+      {
+        'sets': newSets,
+        'boxes': sealed,
+        'quantity': newSets + sealed,
+        'updated_at': now,
+        'is_dirty': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [bangleId],
+    );
+    final remoteId = bangle['remote_id'] as String?;
+    final groupRemoteId = group['remote_id'] as String?;
+    if (remoteId != null &&
+        remoteId.isNotEmpty &&
+        groupRemoteId != null &&
+        groupRemoteId.isNotEmpty) {
+      await txn.insert('box_sale_outbox', {
+        'operation_id': _uuid(),
+        'box_inventory_id': group['id'],
+        'mode': mode,
+        'color': color,
+        'size': size,
+        'quantity': quantity,
+        'created_at': now,
+      });
+    }
+    return {'description': bangle['description']};
   }
 
   Future<List<Bangle>> getAll() async {

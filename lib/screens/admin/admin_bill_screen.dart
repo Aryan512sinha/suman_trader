@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
+import '../../models/box_inventory.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/bangle_image.dart';
 
@@ -32,6 +33,7 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
   final TextEditingController _paidAmount = TextEditingController(text: '0');
   List<Map<String, Object?>> _customers = [];
   List<Bangle> _stock = [];
+  final Map<int, BoxInventory> _boxInventories = {};
   String _customerType = 'wholesaler';
   int? _selectedCustomerId;
   bool _loadingCustomers = true;
@@ -79,7 +81,22 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
   Future<void> _loadStock() async {
     try {
       final stock = await DbHelper.instance.getAll();
-      if (mounted) setState(() => _stock = stock);
+      final inventories = <int, BoxInventory>{};
+      for (final item in stock) {
+        final inventory = await DbHelper.instance.getBoxInventory(item.id!);
+        if (inventory != null) inventories[item.id!] = inventory;
+      }
+      if (mounted) {
+        setState(() {
+          _stock = stock;
+          _boxInventories
+            ..clear()
+            ..addAll(inventories);
+          for (final line in _lines) {
+            line.boxInventory = _boxInventories[line.bangle.id];
+          }
+        });
+      }
     } catch (error) {
       if (mounted) _showMessage('Could not load stock: $error', isError: true);
     }
@@ -117,6 +134,7 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
 
   _BillLine _newLine(Bangle bangle) {
     final line = _BillLine(bangle);
+    line.boxInventory = _boxInventories[bangle.id];
     line.sets.addListener(_refreshTotal);
     line.boxes.addListener(_refreshTotal);
     line.unitPrice.addListener(_refreshTotal);
@@ -196,8 +214,12 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
     final stock = await DbHelper.instance.getAll();
     if (!mounted) return;
     setState(() => _stock = stock);
-    final candidates =
-        stock.where((bangle) => bangle.sets > 0 || bangle.boxes > 0).toList();
+    final candidates = stock.where((bangle) {
+      final inventory = _boxInventories[bangle.id];
+      return inventory == null
+          ? bangle.sets > 0 || bangle.boxes > 0
+          : inventory.sealedBoxes > 0 || inventory.openBoxes.isNotEmpty;
+    }).toList();
     final selected = await showModalBottomSheet<Bangle>(
       context: context,
       showDragHandle: true,
@@ -249,6 +271,34 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
       final sets = int.tryParse(line.sets.text.trim());
       final boxes = int.tryParse(line.boxes.text.trim());
       final unitPrice = double.tryParse(line.unitPrice.text.trim());
+      if (line.boxInventory case final inventory?) {
+        final quantity = int.tryParse(line.sets.text.trim());
+        if (!inventory.configured) {
+          _showMessage('Staff must enter this box’s contents first.',
+              isError: true);
+          return;
+        }
+        if (quantity == null ||
+            quantity < 1 ||
+            unitPrice == null ||
+            !unitPrice.isFinite ||
+            unitPrice < 0) {
+          _showMessage('Enter a valid quantity and price.', isError: true);
+          return;
+        }
+        if (line.saleMode == 'box' && quantity > inventory.sealedBoxes) {
+          _showMessage(
+              'Only ${inventory.sealedBoxes} sealed boxes are available.',
+              isError: true);
+          return;
+        }
+        if (line.saleMode == 'loose' &&
+            (line.variantColor == null || line.variantSize == null)) {
+          _showMessage('Choose the loose-set colour and size.', isError: true);
+          return;
+        }
+        continue;
+      }
       if (sets == null ||
           sets < 0 ||
           boxes == null ||
@@ -304,12 +354,29 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
         paidAmount: paidAmount,
         items: [
           for (final line in _lines)
-            {
-              'bangle_id': line.bangle.id!,
-              'sets': int.parse(line.sets.text.trim()),
-              'boxes': int.parse(line.boxes.text.trim()),
-              'unit_price': double.parse(line.unitPrice.text.trim()),
-            },
+            if (line.boxInventory case final inventory?)
+              {
+                'bangle_id': line.bangle.id!,
+                'box_inventory_id': inventory.id,
+                'sale_mode': line.saleMode,
+                'quantity': int.parse(line.sets.text.trim()),
+                'color': line.variantColor,
+                'size': line.variantSize,
+                'sets': line.saleMode == 'loose'
+                    ? int.parse(line.sets.text.trim())
+                    : 0,
+                'boxes': line.saleMode == 'box'
+                    ? int.parse(line.sets.text.trim())
+                    : 0,
+                'unit_price': double.parse(line.unitPrice.text.trim()),
+              }
+            else
+              {
+                'bangle_id': line.bangle.id!,
+                'sets': int.parse(line.sets.text.trim()),
+                'boxes': int.parse(line.boxes.text.trim()),
+                'unit_price': double.parse(line.unitPrice.text.trim()),
+              },
         ],
       );
       if (!mounted) return;
@@ -496,6 +563,7 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
 
   Widget _billLineCard(_BillLine line, TextTheme textTheme) {
     final bangle = line.bangle;
+    final inventory = line.boxInventory;
     return Card(
       margin: EdgeInsets.zero,
       color: AppColors.surfaceWhite,
@@ -547,49 +615,103 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
               ],
             ),
             const SizedBox(height: 8),
-            DropdownButtonFormField<int>(
-              key: ValueKey('bill-color-${line.hashCode}'),
-              initialValue: bangle.id,
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Colour',
-                filled: true,
-                fillColor: AppColors.surfaceWhite,
+            if (inventory != null) ...[
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: line.saleMode,
+                decoration: const InputDecoration(labelText: 'Sell as'),
+                items: const [
+                  DropdownMenuItem(value: 'loose', child: Text('Loose set')),
+                  DropdownMenuItem(value: 'box', child: Text('Whole box')),
+                ],
+                onChanged: (value) => setState(() {
+                  line.saleMode = value ?? 'loose';
+                  line.sets.text = '0';
+                }),
               ),
-              items: [
-                for (final variant in _colorVariants(line))
-                  DropdownMenuItem(
-                    value: variant.id!,
-                    child: Text(variant.color),
+              if (line.saleMode == 'loose') ...[
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: line.selectedVariantKey(inventory),
+                  decoration:
+                      const InputDecoration(labelText: 'Set colour and size'),
+                  items: [
+                    for (final variant in inventory.variants)
+                      DropdownMenuItem(
+                        value: '${variant.color}|${variant.size}',
+                        child: Text('${variant.color} · ${variant.size}'),
+                      ),
+                  ],
+                  onChanged: (value) => setState(() {
+                    final parts = value?.split('|');
+                    line.variantColor = parts?.first;
+                    line.variantSize =
+                        parts != null && parts.length > 1 ? parts[1] : null;
+                  }),
+                ),
+                Text(
+                  'Open boxes: ${inventory.totalOpenBoxes}. '
+                  'Sealed boxes: ${inventory.sealedBoxes}',
+                  style: textTheme.bodySmall,
+                ),
+                for (final open in inventory.openBoxes)
+                  Text(
+                    'Open ${open.id.substring(0, 6)}: ${open.contents.where((c) => (c.remainingSets ?? 0) > 0).map((c) => '${c.color} ${c.size} × ${c.remainingSets}').join(', ')}',
+                    style: textTheme.bodySmall,
                   ),
               ],
-              onChanged: (id) => _selectColor(line, id),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'Available: ${bangle.sets} sets · ${bangle.boxes} boxes',
-              style: textTheme.bodySmall,
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Expanded(
-                  child: _numberField(
-                    label: 'No. of sets',
-                    controller: line.sets,
-                    integerOnly: true,
-                  ),
+              _numberField(
+                label: line.saleMode == 'loose'
+                    ? 'Number of sets'
+                    : 'Number of boxes',
+                controller: line.sets,
+                integerOnly: true,
+              ),
+            ] else ...[
+              DropdownButtonFormField<int>(
+                key: ValueKey('bill-color-${line.hashCode}'),
+                initialValue: bangle.id,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Colour',
+                  filled: true,
+                  fillColor: AppColors.surfaceWhite,
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _numberField(
-                    label: 'No. of boxes',
-                    controller: line.boxes,
-                    integerOnly: true,
+                items: [
+                  for (final variant in _colorVariants(line))
+                    DropdownMenuItem(
+                      value: variant.id!,
+                      child: Text(variant.color),
+                    ),
+                ],
+                onChanged: (id) => _selectColor(line, id),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Available: ${bangle.sets} sets · ${bangle.boxes} boxes',
+                style: textTheme.bodySmall,
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: _numberField(
+                      label: 'No. of sets',
+                      controller: line.sets,
+                      integerOnly: true,
+                    ),
                   ),
-                ),
-              ],
-            ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _numberField(
+                      label: 'No. of boxes',
+                      controller: line.boxes,
+                      integerOnly: true,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 8),
             _numberField(
               label: 'Selling price',
@@ -733,6 +855,20 @@ class _BillLine {
   final TextEditingController sets;
   final TextEditingController boxes;
   final TextEditingController unitPrice;
+  BoxInventory? boxInventory;
+  String saleMode = 'loose';
+  String? variantColor;
+  String? variantSize;
+
+  String? selectedVariantKey(BoxInventory inventory) {
+    if (variantColor != null && variantSize != null) {
+      return '$variantColor|$variantSize';
+    }
+    if (inventory.variants.isEmpty) return null;
+    variantColor = inventory.variants.first.color;
+    variantSize = inventory.variants.first.size;
+    return '$variantColor|$variantSize';
+  }
 
   double get total {
     final setCount = int.tryParse(sets.text.trim()) ?? 0;

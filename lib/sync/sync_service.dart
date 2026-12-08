@@ -158,8 +158,6 @@ class SyncService {
 
     final rows = await db.query('bangles', where: 'is_dirty = 1');
     debugPrint('[sync] push ${rows.length} rows');
-    if (rows.isEmpty) return;
-
     for (var i = 0; i < rows.length; i += 50) {
       final chunk = rows
           .sublist(i, min(i + 50, rows.length))
@@ -286,6 +284,49 @@ class SyncService {
         await _markClean(db, row);
       }
     }
+    await _pushBoxInventory(client, db);
+  }
+
+  Future<void> _pushBoxInventory(SupabaseClient client, Database db) async {
+    final groups = await db.rawQuery('''
+      SELECT x.*, b.remote_id AS bangle_remote_id
+      FROM box_inventory x
+      JOIN bangles b ON b.id = x.bangle_id
+      WHERE x.is_dirty = 1 AND x.is_deleted = 0
+        AND NOT EXISTS (
+          SELECT 1 FROM box_sale_outbox o WHERE o.box_inventory_id = x.id
+        )
+    ''');
+    for (final group in groups) {
+      final remoteBangleId = group['bangle_remote_id'] as String?;
+      if (remoteBangleId == null || remoteBangleId.isEmpty) continue;
+      var remoteId = group['remote_id'] as String?;
+      if (remoteId == null || remoteId.isEmpty) {
+        final existing = await client
+            .from('box_inventory')
+            .select('id')
+            .eq('bangle_id', remoteBangleId)
+            .maybeSingle();
+        remoteId = existing?['id'] as String? ?? _uuidV4();
+      }
+      await client.from('box_inventory').upsert({
+        'id': remoteId,
+        'bangle_id': remoteBangleId,
+        'sealed_boxes': group['sealed_boxes'],
+        'configured': group['configured'] == 1,
+        'recipe': jsonDecode(group['recipe_json'] as String),
+        'open_boxes': jsonDecode(group['open_boxes_json'] as String),
+        'updated_at': DateTime.fromMillisecondsSinceEpoch(
+          group['updated_at'] as int,
+        ).toUtc().toIso8601String(),
+      }, onConflict: 'id');
+      await db.update(
+        'box_inventory',
+        {'remote_id': remoteId, 'is_dirty': 0},
+        where: 'id = ?',
+        whereArgs: [group['id']],
+      );
+    }
   }
 
   // Clean only if the row was not edited while we were uploading it.
@@ -338,6 +379,57 @@ class SyncService {
           if (handled) continue;
         }
         rethrow; // network or permission problem: keep order and stop here
+      }
+    }
+    await _replayBoxSaleOutbox(client, db);
+  }
+
+  Future<void> _replayBoxSaleOutbox(
+    SupabaseClient client,
+    Database db,
+  ) async {
+    final sales = await db.rawQuery('''
+      SELECT o.*, x.remote_id AS box_remote_id, b.remote_id AS bangle_remote_id
+      FROM box_sale_outbox o
+      JOIN box_inventory x ON x.id = o.box_inventory_id
+      JOIN bangles b ON b.id = x.bangle_id
+      ORDER BY o.created_at, o.id
+    ''');
+    for (final sale in sales) {
+      try {
+        await client.rpc('sell_box_stock', params: {
+          'p_operation_id': sale['operation_id'],
+          'p_bangle_id': sale['bangle_remote_id'],
+          'p_mode': sale['mode'],
+          'p_color': sale['color'],
+          'p_size': sale['size'],
+          'p_quantity': sale['quantity'],
+        });
+        await db.delete(
+          'box_sale_outbox',
+          where: 'id = ?',
+          whereArgs: [sale['id']],
+        );
+        final pending = Sqflite.firstIntValue(await db.rawQuery(
+          'SELECT COUNT(*) FROM box_sale_outbox WHERE box_inventory_id = ?',
+          [sale['box_inventory_id']],
+        ));
+        if (pending == 0) {
+          await db.update(
+            'box_inventory',
+            {'is_dirty': 0},
+            where: 'id = ?',
+            whereArgs: [sale['box_inventory_id']],
+          );
+        }
+      } catch (error) {
+        await db.update(
+          'box_sale_outbox',
+          {'attempts': (sale['attempts'] as int? ?? 0) + 1},
+          where: 'id = ?',
+          whereArgs: [sale['id']],
+        );
+        rethrow;
       }
     }
   }
@@ -433,7 +525,10 @@ class SyncService {
       from += pageSize;
     }
     debugPrint('[sync] pull ${remote.length} rows');
-    if (remote.isEmpty) return;
+    if (remote.isEmpty) {
+      await _pullBoxInventory(client, db);
+      return;
+    }
 
     var received = 0;
     var maxUpdated = last;
@@ -554,6 +649,48 @@ class SyncService {
     });
 
     r.received += received;
+    await _pullBoxInventory(client, db);
+  }
+
+  Future<void> _pullBoxInventory(SupabaseClient client, Database db) async {
+    final rows = await client.from('box_inventory').select();
+    for (final row in rows) {
+      final bangleRemoteId = row['bangle_id'] as String;
+      final bangleRows = await db.query(
+        'bangles',
+        columns: ['id'],
+        where: 'remote_id = ? AND is_deleted = 0',
+        whereArgs: [bangleRemoteId],
+        limit: 1,
+      );
+      if (bangleRows.isEmpty) continue;
+      final groupId = row['id'] as String;
+      final local = await db.query(
+        'box_inventory',
+        where: 'remote_id = ?',
+        whereArgs: [groupId],
+        limit: 1,
+      );
+      if (local.isNotEmpty && (local.single['is_dirty'] as int? ?? 0) == 1) {
+        continue;
+      }
+      await db.insert(
+        'box_inventory',
+        {
+          'id': groupId,
+          'remote_id': groupId,
+          'bangle_id': bangleRows.single['id'],
+          'sealed_boxes': row['sealed_boxes'],
+          'configured': row['configured'] == true ? 1 : 0,
+          'recipe_json': jsonEncode(row['recipe'] ?? []),
+          'open_boxes_json': jsonEncode(row['open_boxes'] ?? []),
+          'updated_at': _ms(row['updated_at']),
+          'is_dirty': 0,
+          'is_deleted': 0,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -640,7 +777,10 @@ class SyncService {
     final b = Sqflite.firstIntValue(
             await db.rawQuery('SELECT COUNT(*) FROM outbox')) ??
         0;
-    return a + b;
+    final c = Sqflite.firstIntValue(
+            await db.rawQuery('SELECT COUNT(*) FROM box_sale_outbox')) ??
+        0;
+    return a + b + c;
   }
 
   Future<Map<String, int>> _pendingStockDelta(

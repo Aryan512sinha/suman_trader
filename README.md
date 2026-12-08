@@ -10,6 +10,8 @@ A local-first Flutter app for managing bangle wholesale stock on-device.
   - Staff: "Continue as Staff" enters the stock app directly (no password)
 - Admin has a dedicated inventory page; staff use the stock-management screen
 - Admin inventory uses the bundled image model to find matching bangles; tapping **Sell** opens a new bill
+- Add identical boxes with a per-box colour/size recipe; old box stock stays in inventory but must be configured before sale
+- Sell a sealed box or a loose set of a selected colour/size; loose sales open a box and preserve per-box remaining contents
 - Create wholesaler and retailer bills with separate customer lists, multiple stock items, and colour selection from matching stock variants
 - Wholesaler bills calculate subtotal, percentage discount, paid amount, and due; retailer bills show the total only
 - Saving a bill records it locally and deducts the selected colour's set and box counts from stock in one transaction
@@ -119,9 +121,14 @@ flutter run -d <device_id>
 
 You can also select the device in Android Studio and press **Run**.
 
-### Supabase stock-count update
+### Supabase inventory migrations
 
-Before syncing this update, run `supabase/migrations/20261207_separate_stock_counts.sql` in the Supabase SQL Editor. It adds separate `sets` and `boxes` stock counts, migrates existing stock using its saved unit, and installs the dimension-aware stock adjustment RPC.
+Before syncing, run these migrations in order in the Supabase SQL Editor:
+
+1. `supabase/migrations/20261207_separate_stock_counts.sql`
+2. `supabase/migrations/20261208_box_composition_inventory.sql`
+
+The box migration preserves existing box counts as unconfigured inventory. Staff must enter the recipe before admins can sell those boxes. It adds shared box recipes/open-box state and the box-sale RPC.
 
 ### Build Debug APK
 
@@ -159,7 +166,7 @@ dart run flutter_native_splash:create
 
 ## Notes
 
-- Stock data is stored locally in `bangles.db` via SQLite; no migration was needed.
+- Stock data is stored locally in `bangles.db` via SQLite; app version 14 migrates saved stock and marks existing boxes without a recipe as unconfigured.
 - Dropdown options were replaced by chips, but the values still come from `lib/constants.dart`.
 - Undo for delete restores the original database row; the image file is never deleted, so the photo returns with it.
 - The low-stock threshold is `kLowStockThreshold` in `lib/constants.dart`.
