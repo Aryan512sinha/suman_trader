@@ -18,7 +18,7 @@ class DbHelper {
   Future<Database> get db async {
     _db ??= await openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 14,
+      version: 10,
       onCreate: (d, v) async {
         await d.execute('''
           CREATE TABLE bangles(
@@ -76,9 +76,9 @@ class DbHelper {
           await d.execute(
               '''CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)''');
         }
-        if (oldVersion < 9) {
-          await d
-              .execute('ALTER TABLE bangles ADD COLUMN image_embedding TEXT');
+        if (oldVersion < 10) {
+          await d.execute(
+              '''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
         }
         if (oldVersion < 10) await _createBillingTables(d);
         if (oldVersion < 11) {
@@ -148,7 +148,9 @@ class DbHelper {
         if (oldVersion < 14) await _createBoxSaleOutbox(d);
       },
     );
-    return _db!;
+     await _db!.execute(
+         '''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
+     return _db!;
   }
 
   static double _roundCurrency(double value) => (value * 100).round() / 100;
