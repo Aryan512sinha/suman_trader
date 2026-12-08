@@ -32,13 +32,13 @@ class StockStore {
     items.value = next;
   }
 
-  void setQuantity(int id, int quantity) {
+  void setStock(int id, {required int sets, required int boxes}) {
     final index = items.value.indexWhere((x) => x.id == id);
     if (index < 0) return;
     final current = items.value[index];
-    if (current.quantity == quantity) return;
+    if (current.sets == sets && current.boxes == boxes) return;
     final next = List<Bangle>.from(items.value);
-    next[index] = current.copyWith(quantity: quantity);
+    next[index] = current.copyWith(sets: sets, boxes: boxes);
     items.value = next;
   }
 

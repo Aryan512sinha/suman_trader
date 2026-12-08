@@ -14,9 +14,9 @@ import '../../state/auth_session.dart';
 import '../../sync/sync_service.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/bangle_image.dart';
-import '../../widgets/sell_sheet.dart';
 import '../auth/login_screen.dart';
 import 'admin_settings_screen.dart';
+import 'admin_bill_screen.dart';
 
 class AdminInventoryScreen extends StatefulWidget {
   const AdminInventoryScreen({super.key});
@@ -222,45 +222,16 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
     return bangle.copyWith(imagePath: localPath);
   }
 
-  Future<void> _sell(Bangle bangle) async {
-    final input = await showSellSheet(context, bangle);
-    if (input == null || !mounted) return;
-
-    final sold = await commitSale(
-      id: bangle.id!,
-      available: bangle.quantity,
-      input: input.toString(),
-    );
-    if (sold == null || !mounted) return;
-
-    final remaining = bangle.quantity - sold;
-    _updateQuantity(bangle.id!, remaining);
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text('Sold $sold ${bangle.unit} · $remaining left'),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () async {
-              await DbHelper.instance.restoreQuantity(
-                bangle.id!,
-                bangle.quantity,
-              );
-              if (mounted) _updateQuantity(bangle.id!, bangle.quantity);
-            },
-          ),
+  Future<void> _startBill(Bangle bangle) async {
+    await Navigator.of(context).push<int>(
+      MaterialPageRoute(
+        builder: (_) => AdminBillScreen(
+          initialBangle: bangle,
+          closeOnSave: true,
         ),
-      );
-  }
-
-  void _updateQuantity(int id, int quantity) {
-    setState(() {
-      _items = [
-        for (final item in _items)
-          if (item.id == id) item.copyWith(quantity: quantity) else item,
-      ];
-    });
+      ),
+    );
+    if (mounted) await _loadInventory();
   }
 
   void _logout() {
@@ -483,77 +454,84 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
         borderRadius: BorderRadius.circular(14),
         side: const BorderSide(color: AppColors.beigeBorder, width: 0.6),
       ),
-      child: InkWell(
-        onTap: bangle.quantity > 0 ? () => _sell(bangle) : null,
-        borderRadius: BorderRadius.circular(14),
-        child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Row(
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: BangleImage(
-                  path: bangle.imagePath,
-                  remotePath: bangle.imageRemotePath,
-                  bangleId: bangle.id,
-                  thumbnail: true,
-                  width: 64,
-                  height: 72,
-                  semanticLabel: '${bangle.color} bangle stock photo',
-                ),
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: BangleImage(
+                path: bangle.imagePath,
+                remotePath: bangle.imageRemotePath,
+                bangleId: bangle.id,
+                thumbnail: true,
+                width: 64,
+                height: 72,
+                semanticLabel: '${bangle.color} bangle stock photo',
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${bangle.type} · ${bangle.color} · ${bangle.size}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.titleMedium?.copyWith(fontSize: 13),
+                  ),
+                  if (bangle.description.isNotEmpty) ...[
+                    const SizedBox(height: 2),
                     Text(
-                      '${bangle.type} · ${bangle.color} · ${bangle.size}',
+                      bangle.description,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: textTheme.titleMedium?.copyWith(fontSize: 13),
-                    ),
-                    if (bangle.description.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        bangle.description,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.bodySmall?.copyWith(fontSize: 10),
-                      ),
-                    ],
-                    const SizedBox(height: 5),
-                    Text(
-                      '${bangle.quantity} ${bangle.unit}${bangle.quantity == 1 ? '' : 's'}',
-                      style: textTheme.titleMedium?.copyWith(
-                        color: AppColors.inStock,
-                        fontSize: 15,
-                      ),
+                      style: textTheme.bodySmall?.copyWith(fontSize: 10),
                     ),
                   ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  if (score != null)
-                    Text(
-                      score.toStringAsFixed(2),
-                      style: textTheme.labelLarge?.copyWith(
-                        color: AppColors.inStock,
-                        fontSize: 11,
-                      ),
-                    ),
+                  const SizedBox(height: 5),
                   Text(
-                    score == null ? 'Tap to sell' : 'Match score',
-                    style: textTheme.bodySmall?.copyWith(fontSize: 9),
+                    'Sets ${bangle.sets} · Boxes ${bangle.boxes}',
+                    style: textTheme.titleMedium?.copyWith(
+                      color: AppColors.inStock,
+                      fontSize: 13,
+                    ),
                   ),
                 ],
               ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 8),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (score != null)
+                  Text(
+                    score.toStringAsFixed(2),
+                    style: textTheme.labelLarge?.copyWith(
+                      color: AppColors.inStock,
+                      fontSize: 11,
+                    ),
+                  ),
+                if (score != null)
+                  Text(
+                    'Match score',
+                    style: textTheme.bodySmall?.copyWith(fontSize: 9),
+                  ),
+                const SizedBox(height: 4),
+                FilledButton(
+                  onPressed:
+                      bangle.quantity > 0 ? () => _startBill(bangle) : null,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(72, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text('Sell'),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

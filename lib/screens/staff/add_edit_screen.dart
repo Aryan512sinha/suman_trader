@@ -1,3 +1,4 @@
+// Replace your existing add_edit_screen.dart with this file (same folder).
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -10,11 +11,13 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../constants.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
+import '../../models/box_inventory.dart';
 import '../../services/bangle_embedding_service.dart';
 import '../../sync/sync_service.dart';
 import '../../utils/custom_options.dart';
 import '../../utils/image_store.dart';
 import '../../widgets/bangle_image.dart';
+import '../../widgets/box_contents_editor.dart';
 import '../../widgets/color_dot.dart';
 
 class AddEditScreen extends StatefulWidget {
@@ -32,7 +35,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
 
   final _formKey = GlobalKey<FormState>();
   final _desc = TextEditingController();
-  final _qtyController = TextEditingController(text: '1');
+  final _setsController = TextEditingController(text: '0');
+  final _boxesController = TextEditingController(text: '0');
   final _customInput = TextEditingController();
   final _customFocus = FocusNode();
   final _picker = ImagePicker();
@@ -40,10 +44,11 @@ class _AddEditScreenState extends State<AddEditScreen> {
   late final ValueNotifier<String> _color;
   late final ValueNotifier<String> _type;
   late final ValueNotifier<String> _size;
-  late final ValueNotifier<String> _unit;
-  late final ValueNotifier<String> _qtyText;
+  late final ValueNotifier<String> _setsText;
+  late final ValueNotifier<String> _boxesText;
   late final ValueNotifier<String?> _imagePath;
   late final ValueNotifier<List<double>?> _imageEmbedding;
+  late final BoxContentsController _box;
 
   List<String> _savedColors = [];
   List<String> _savedSizes = [];
@@ -57,11 +62,26 @@ class _AddEditScreenState extends State<AddEditScreen> {
   bool _processingPhoto = false;
   bool _popCommitted = false;
 
-  int get _qtyValue => int.tryParse(_qtyText.value) ?? 0;
+  /// New item only: true = "Box of sets", false = "Loose sets".
+  bool _packedInBoxes = true;
+
+  /// Old box stock that has no contents recorded yet.
+  bool _configureLegacyBoxes = false;
+
+  /// The item already has box stock (staff cannot edit counts by hand).
+  BoxInventory? _inventory;
+
+  bool get _boxManaged => _inventory != null && _inventory!.configured;
+
+  bool get _showBoxEditor =>
+      (widget.bangle == null && _packedInBoxes) || _configureLegacyBoxes;
+
+  int get _setsValue => int.tryParse(_setsText.value) ?? 0;
+  int get _boxesValue => int.tryParse(_boxesText.value) ?? 0;
 
   String get _signature =>
-      '${_imagePath.value ?? ''}|${_desc.text}|${_qtyText.value}|'
-      '${_type.value}|${_color.value}|${_size.value}|${_unit.value}';
+      '${_imagePath.value ?? ''}|${_desc.text}|${_setsText.value}|${_boxesText.value}|'
+      '${_type.value}|${_color.value}|${_size.value}|$_packedInBoxes|${_box.signature}';
 
   bool get _dirty => !_saving && _signature != _initialSignature;
 
@@ -79,11 +99,6 @@ class _AddEditScreenState extends State<AddEditScreen> {
         if (_size.value.isNotEmpty) _size.value,
       ]);
 
-  List<String> get _units => <String>{
-        ...kUnits,
-        if (_unit.value.isNotEmpty) _unit.value,
-      }.toList();
-
   @override
   void initState() {
     super.initState();
@@ -91,43 +106,72 @@ class _AddEditScreenState extends State<AddEditScreen> {
     _type = ValueNotifier<String>(b?.type ?? kBangleTypes.first);
     _color = ValueNotifier<String>(b?.color ?? kColors.first);
     _size = ValueNotifier<String>(b?.size ?? kSizes.first);
-    _unit = ValueNotifier<String>(b?.unit ?? kUnits.first);
     _imagePath = ValueNotifier<String?>(b?.imagePath);
     _imageEmbedding = ValueNotifier<List<double>?>(b?.imageEmbedding);
     _desc.text = b?.description ?? '';
-    _qtyController.text = b?.quantity.toString() ?? '1';
-    _qtyText = ValueNotifier<String>(_qtyController.text);
+    _setsController.text = b?.sets.toString() ?? '0';
+    _boxesController.text = b?.boxes.toString() ?? '0';
+    _setsText = ValueNotifier<String>(_setsController.text);
+    _boxesText = ValueNotifier<String>(_boxesController.text);
+    _box = BoxContentsController(color: _color.value, size: _size.value);
     _initialSignature = _signature;
-    _qtyController.addListener(_syncQty);
+    _setsController.addListener(_syncSets);
+    _boxesController.addListener(_syncBoxes);
     _loadOptions();
+    _loadBoxState();
+  }
+
+  Future<void> _loadBoxState() async {
+    final bangle = widget.bangle;
+    if (bangle == null) return;
+    final inventory = await DbHelper.instance.getBoxInventory(bangle.id!);
+    if (!mounted || inventory == null) return;
+    setState(() {
+      _inventory = inventory;
+      _configureLegacyBoxes = !inventory.configured;
+    });
   }
 
   @override
   void dispose() {
-    _qtyController.removeListener(_syncQty);
+    _setsController.removeListener(_syncSets);
+    _boxesController.removeListener(_syncBoxes);
     _desc.dispose();
-    _qtyController.dispose();
+    _setsController.dispose();
+    _boxesController.dispose();
+    _box.dispose();
     _customInput.dispose();
     _customFocus.dispose();
     _type.dispose();
     _color.dispose();
     _size.dispose();
-    _unit.dispose();
-    _qtyText.dispose();
+    _setsText.dispose();
+    _boxesText.dispose();
     _imagePath.dispose();
     _imageEmbedding.dispose();
     super.dispose();
   }
 
-  void _syncQty() {
-    if (_qtyText.value != _qtyController.text) {
-      _qtyText.value = _qtyController.text;
+  void _syncSets() {
+    if (_setsText.value != _setsController.text) {
+      _setsText.value = _setsController.text;
     }
   }
 
-  void _changeQty(int delta) {
-    final value = (_qtyValue + delta).clamp(0, 99999);
-    _qtyController.text = value.toString();
+  void _syncBoxes() {
+    if (_boxesText.value != _boxesController.text) {
+      _boxesText.value = _boxesController.text;
+    }
+  }
+
+  void _changeCount(TextEditingController controller, int current, int delta) {
+    controller.text = (current + delta).clamp(0, 99999).toString();
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _loadOptions() async {
@@ -206,9 +250,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   void _removeSuggestion(String kind, String value) {
     final saved = kind == 'color' ? _savedColors : _savedSizes;
     if (saved.any((v) => sameOption(v, value))) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('In use by stock; option kept')),
-      );
+      _snack('In use by stock; option kept');
       return;
     }
     setState(() {
@@ -246,28 +288,12 @@ class _AddEditScreenState extends State<AddEditScreen> {
         setState(() => _imageError = null);
       } catch (error) {
         await deleteImageFiles(saved.path);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text('Could not analyze this bangle photo: $error')),
-          );
-        }
+        _snack('Could not analyze this bangle photo: $error');
       }
     } on PlatformException catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content:
-                  Text('Could not open camera or gallery: ${error.message}')),
-        );
-      }
+      _snack('Could not open camera or gallery: ${error.message}');
     } on FileSystemException catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Could not save bangle photo: ${error.message}')),
-        );
-      }
+      _snack('Could not save bangle photo: ${error.message}');
     } finally {
       if (mounted) setState(() => _processingPhoto = false);
     }
@@ -307,9 +333,23 @@ class _AddEditScreenState extends State<AddEditScreen> {
   Future<void> _save() async {
     if (_saving || _processingPhoto) return;
     if (!_formKey.currentState!.validate()) return;
+
     final path = _imagePath.value;
     if (path == null) {
       setState(() => _imageError = 'Add a photo of the bangles');
+      return;
+    }
+
+    final isNew = widget.bangle == null;
+    final boxMode = _showBoxEditor;
+    if (boxMode) {
+      final problem = _box.validate(needBoxes: !_configureLegacyBoxes);
+      if (problem != null) {
+        _snack(problem);
+        return;
+      }
+    } else if (!_boxManaged && _setsValue + _boxesValue < 1) {
+      _snack('Add at least one set or box.');
       return;
     }
 
@@ -317,6 +357,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
     try {
       final embedding = _imageEmbedding.value ??
           await BangleEmbeddingService.instance.embedFile(path);
+      final newBoxItem = isNew && boxMode;
       final b = Bangle(
         id: widget.bangle?.id,
         imagePath: path,
@@ -326,26 +367,44 @@ class _AddEditScreenState extends State<AddEditScreen> {
         imageEmbedding: embedding,
         type: _type.value,
         description: _desc.text.trim(),
-        color: _color.value,
-        size: _size.value,
-        unit: _unit.value,
-        quantity: _qtyValue,
+        // A mixed box shows "Multicolour" on the item card.
+        color: newBoxItem ? _box.coverColor : _color.value,
+        size: newBoxItem ? _box.coverSize : _size.value,
+        // Stock of a box item is changed only by sales, never by hand.
+        sets: newBoxItem
+            ? _box.totalSets
+            : _boxManaged
+                ? widget.bangle!.sets
+                : _setsValue,
+        boxes: newBoxItem
+            ? _box.boxes
+            : _boxManaged
+                ? widget.bangle!.boxes
+                : _boxesValue,
         createdAt: widget.bangle?.createdAt,
         addedBy: widget.bangle?.addedBy ?? widget.addedBy,
       );
+
       late final Bangle saved;
-      if (widget.bangle == null) {
+      if (newBoxItem) {
+        saved = b.copyWith(
+          id: await DbHelper.instance.createBoxInventory(
+            cover: b,
+            sealedBoxes: _box.boxes,
+            variants: _box.toVariants(),
+          ),
+        );
+      } else if (isNew) {
         saved = b.copyWith(id: await DbHelper.instance.insert(b));
+      } else if (_configureLegacyBoxes) {
+        await DbHelper.instance.setBoxRecipe(
+          bangleId: widget.bangle!.id!,
+          variants: _box.toVariants(),
+        );
+        saved = (await DbHelper.instance.getAll())
+            .firstWhere((item) => item.id == widget.bangle!.id);
       } else {
         await DbHelper.instance.update(b);
-        final oldQty = widget.bangle!.quantity;
-        if (oldQty != _qtyValue) {
-          final remoteId =
-              await DbHelper.instance.getRemoteId(widget.bangle!.id!);
-          if (remoteId != null) {
-            await DbHelper.instance.enqueueDelta(remoteId, _qtyValue - oldQty);
-          }
-        }
         final oldPath = widget.bangle!.imagePath;
         if (oldPath != path) await deleteImageFiles(oldPath);
         saved = b;
@@ -356,23 +415,13 @@ class _AddEditScreenState extends State<AddEditScreen> {
         try {
           await SyncService.instance.push();
         } catch (error) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Saved on this phone; cloud sync failed: $error'),
-              ),
-            );
-          }
+          _snack('Saved on this phone; cloud sync failed: $error');
         }
       }
       _commitPop(saved);
     } catch (error) {
-      if (mounted) {
-        setState(() => _saving = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not save bangle: $error')),
-        );
-      }
+      if (mounted) setState(() => _saving = false);
+      _snack('Could not save bangle: $error');
     }
   }
 
@@ -405,7 +454,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-      return PopScope<Bangle?>(
+    return PopScope<Bangle?>(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop || _popCommitted) return;
@@ -445,6 +494,29 @@ class _AddEditScreenState extends State<AddEditScreen> {
                       context: context,
                       title: 'Details',
                       children: [
+                        if (widget.bangle == null) ...[
+                          Text('How is this stock packed?',
+                              style: theme.textTheme.bodySmall),
+                          const SizedBox(height: 8),
+                          SegmentedButton<bool>(
+                            segments: const [
+                              ButtonSegment(
+                                value: true,
+                                icon: Icon(Icons.inventory_2_outlined),
+                                label: Text('Box of sets'),
+                              ),
+                              ButtonSegment(
+                                value: false,
+                                icon: Icon(Icons.view_agenda_outlined),
+                                label: Text('Loose sets'),
+                              ),
+                            ],
+                            selected: {_packedInBoxes},
+                            onSelectionChanged: (v) =>
+                                setState(() => _packedInBoxes = v.first),
+                          ),
+                          const SizedBox(height: 20),
+                        ],
                         Text('Bangle type', style: theme.textTheme.bodySmall),
                         const SizedBox(height: 8),
                         DropdownButtonFormField<String>(
@@ -460,34 +532,32 @@ class _AddEditScreenState extends State<AddEditScreen> {
                             if (value != null) _type.value = value;
                           },
                         ),
-                        const SizedBox(height: 20),
-                        Text('Colour', style: theme.textTheme.bodySmall),
+                        if (!_showBoxEditor) ...[
+                          const SizedBox(height: 20),
+                          Text('Colour', style: theme.textTheme.bodySmall),
+                          const SizedBox(height: 8),
+                          _OptionChips(
+                            value: _color,
+                            options: _colors,
+                            presets: kColors,
+                            showDots: true,
+                            onCustom: () => _startCustom('color'),
+                            onRemove: (v) => _removeSuggestion('color', v),
+                          ),
+                          if (_editingOption == 'color') _customField('color'),
+                          const SizedBox(height: 20),
+                          Text('Size', style: theme.textTheme.bodySmall),
+                          const SizedBox(height: 8),
+                          _OptionChips(
+                            value: _size,
+                            options: _sizes,
+                            presets: kSizes,
+                            onCustom: () => _startCustom('size'),
+                            onRemove: (v) => _removeSuggestion('size', v),
+                          ),
+                          if (_editingOption == 'size') _customField('size'),
+                        ],
                         const SizedBox(height: 8),
-                        _OptionChips(
-                          value: _color,
-                          options: _colors,
-                          presets: kColors,
-                          showDots: true,
-                          onCustom: () => _startCustom('color'),
-                          onRemove: (v) => _removeSuggestion('color', v),
-                        ),
-                        if (_editingOption == 'color') _customField('color'),
-                        const SizedBox(height: 20),
-                        Text('Size', style: theme.textTheme.bodySmall),
-                        const SizedBox(height: 8),
-                        _OptionChips(
-                          value: _size,
-                          options: _sizes,
-                          presets: kSizes,
-                          onCustom: () => _startCustom('size'),
-                          onRemove: (v) => _removeSuggestion('size', v),
-                        ),
-                        if (_editingOption == 'size') _customField('size'),
-                        const SizedBox(height: 20),
-                        Text('Unit', style: theme.textTheme.bodySmall),
-                        const SizedBox(height: 8),
-                        _OptionChips(
-                            value: _unit, options: _units, presets: kUnits),
                       ],
                     ),
                     const SizedBox(height: 16),
@@ -495,13 +565,49 @@ class _AddEditScreenState extends State<AddEditScreen> {
                       context: context,
                       title: 'Stock',
                       children: [
-                        Text('Quantity', style: theme.textTheme.bodySmall),
-                        const SizedBox(height: 8),
-                        _QuantityField(
-                          controller: _qtyController,
-                          value: _qtyText,
-                          onStep: _changeQty,
-                        ),
+                        if (_showBoxEditor) ...[
+                          if (_configureLegacyBoxes)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: Text(
+                                'This item already has ${widget.bangle!.boxes} boxes. '
+                                'Tell us what is inside one box so loose sets can be sold.',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ),
+                          BoxContentsEditor(
+                            controller: _box,
+                            colors: _colors,
+                            sizes: _sizes,
+                            showBoxCount: !_configureLegacyBoxes,
+                          ),
+                        ] else if (_boxManaged)
+                          _boxSummary(theme)
+                        else if (widget.bangle == null)
+                          _QuantityField(
+                            label: 'Number of loose sets',
+                            controller: _setsController,
+                            value: _setsText,
+                            onStep: (delta) => _changeCount(
+                                _setsController, _setsValue, delta),
+                          )
+                        else ...[
+                          _QuantityField(
+                            label: 'Sets',
+                            controller: _setsController,
+                            value: _setsText,
+                            onStep: (delta) => _changeCount(
+                                _setsController, _setsValue, delta),
+                          ),
+                          const SizedBox(height: 16),
+                          _QuantityField(
+                            label: 'Boxes',
+                            controller: _boxesController,
+                            value: _boxesText,
+                            onStep: (delta) => _changeCount(
+                                _boxesController, _boxesValue, delta),
+                          ),
+                        ],
                         const SizedBox(height: 20),
                         _NotesField(controller: _desc),
                       ],
@@ -509,37 +615,63 @@ class _AddEditScreenState extends State<AddEditScreen> {
                   ],
                 ),
               ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  8,
-                  16,
-                  16 + MediaQuery.viewInsetsOf(context).bottom,
-                ),
-                child: FilledButton.icon(
-                  onPressed: _saving || _processingPhoto ? null : _save,
-                  icon: _saving || _processingPhoto
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.save_outlined),
-                  label: Text(
-                    _processingPhoto
-                        ? 'Analyzing photo...'
-                        : _saving
-                            ? 'Saving...'
-                            : 'Save',
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    8,
+                    16,
+                    12 + MediaQuery.viewInsetsOf(context).bottom,
                   ),
-                  style: FilledButton.styleFrom(
-                      minimumSize: const Size.fromHeight(52)),
+                  child: FilledButton.icon(
+                    onPressed: _saving || _processingPhoto ? null : _save,
+                    icon: _saving || _processingPhoto
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.save_outlined),
+                    label: Text(
+                      _processingPhoto
+                          ? 'Analyzing photo...'
+                          : _saving
+                              ? 'Saving...'
+                              : 'Save',
+                    ),
+                    style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(52)),
+                  ),
                 ),
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _boxSummary(ThemeData theme) {
+    final inv = _inventory!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Stored in boxes', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Text(
+            'Sealed boxes: ${inv.sealedBoxes}   •   Open boxes: ${inv.totalOpenBoxes}'),
+        const SizedBox(height: 8),
+        Text('One box contains:', style: theme.textTheme.bodySmall),
+        for (final v in inv.variants)
+          Text('${v.setsPerBox} × ${v.color} ${v.size}'),
+        const SizedBox(height: 8),
+        Text(
+          'Stock reduces automatically when the admin sells. '
+          'Adding more boxes to this item is not available yet.',
+          style: theme.textTheme.bodySmall,
+        ),
+      ],
     );
   }
 
@@ -716,13 +848,16 @@ class _OptionChips extends StatelessWidget {
   }
 }
 
+/// Label on top, then  [-]  number  [+]  (full width, nothing gets cut off).
 class _QuantityField extends StatelessWidget {
   const _QuantityField({
+    required this.label,
     required this.controller,
     required this.value,
     required this.onStep,
   });
 
+  final String label;
   final TextEditingController controller;
   final ValueNotifier<String> value;
   final ValueChanged<int> onStep;
@@ -733,30 +868,36 @@ class _QuantityField extends StatelessWidget {
       valueListenable: value,
       builder: (context, text, _) {
         final qty = int.tryParse(text) ?? 0;
-        return Row(
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            IconButton.filledTonal(
-              tooltip: 'Decrease quantity',
-              onPressed: qty > 0 ? () => onStep(-1) : null,
-              icon: const Icon(Icons.remove),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: TextFormField(
-                controller: controller,
-                textAlign: TextAlign.center,
-                keyboardType: TextInputType.number,
-                textInputAction: TextInputAction.next,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: const InputDecoration(hintText: 'Quantity'),
-                validator: _validateQuantity,
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filledTonal(
-              tooltip: 'Increase quantity',
-              onPressed: () => onStep(1),
-              icon: const Icon(Icons.add),
+            Text(label, style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                IconButton.filledTonal(
+                  tooltip: 'Decrease quantity',
+                  onPressed: qty > 0 ? () => onStep(-1) : null,
+                  icon: const Icon(Icons.remove),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextFormField(
+                    controller: controller,
+                    textAlign: TextAlign.center,
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.next,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    validator: _validateStockCount,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  tooltip: 'Increase quantity',
+                  onPressed: () => onStep(1),
+                  icon: const Icon(Icons.add),
+                ),
+              ],
             ),
           ],
         );
@@ -784,10 +925,10 @@ class _NotesField extends StatelessWidget {
   }
 }
 
-String? _validateQuantity(String? value) {
+String? _validateStockCount(String? value) {
   final qty = int.tryParse(value?.trim() ?? '');
   if (qty == null) return 'Enter a quantity';
-  if (qty < 1) return 'Quantity must be at least 1';
+  if (qty < 0) return 'Quantity cannot be negative';
   if (qty > 99999) return 'Quantity is too large';
   return null;
 }

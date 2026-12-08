@@ -80,7 +80,7 @@ class BangleCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${bangle.size} · ${bangle.unit}',
+                  bangle.size,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 if (bangle.description.isNotEmpty) ...[
@@ -98,7 +98,7 @@ class BangleCard extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      '${bangle.quantity} ${bangle.unit}',
+                      'Sets ${bangle.sets} · Boxes ${bangle.boxes}',
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                             color: bangle.quantity <= 0
                                 ? AppColors.outOfStock
@@ -162,14 +162,14 @@ class BangleCard extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                '${bangle.size} · ${bangle.unit}',
+                bangle.size,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 10),
               Row(
                 children: [
                   Text(
-                    '${bangle.quantity} ${bangle.unit}',
+                    'Sets ${bangle.sets} · Boxes ${bangle.boxes}',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const Spacer(),
@@ -179,7 +179,8 @@ class BangleCard extends StatelessWidget {
               const SizedBox(height: 10),
               FilledButton.tonal(
                 onPressed: bangle.quantity > 0 ? onSell : null,
-                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48)),
                 child: const Text('Sell'),
               ),
             ],

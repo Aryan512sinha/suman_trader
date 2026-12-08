@@ -9,8 +9,10 @@ class Bangle {
   final String description;
   final String color;
   final String size;
-  final String unit; // Packet or Set
-  final int quantity;
+  final int sets;
+  final int boxes;
+  final String unit;
+  int get quantity => sets + boxes;
   final DateTime createdAt;
   final String addedBy;
 
@@ -23,11 +25,26 @@ class Bangle {
     required this.description,
     required this.color,
     required this.size,
-    required this.unit,
-    required this.quantity,
+    String? unit,
+    int? quantity,
+    int? sets,
+    int? boxes,
     DateTime? createdAt,
     this.addedBy = 'staff',
-  }) : createdAt = createdAt ?? DateTime.now();
+  })  : sets = sets ?? ((unit?.toLowerCase() == 'set') ? quantity ?? 0 : 0),
+        boxes = boxes ??
+            ((unit?.toLowerCase() == 'packet' || unit?.toLowerCase() == 'box')
+                ? quantity ?? 0
+                : 0),
+        unit = _unitLabel(
+          sets ?? ((unit?.toLowerCase() == 'set') ? quantity ?? 0 : 0),
+          boxes ??
+              ((unit?.toLowerCase() == 'packet' || unit?.toLowerCase() == 'box')
+                  ? quantity ?? 0
+                  : 0),
+          unit,
+        ),
+        createdAt = createdAt ?? DateTime.now();
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -41,6 +58,8 @@ class Bangle {
         'size': size,
         'unit': unit,
         'quantity': quantity,
+        'sets': sets,
+        'boxes': boxes,
         'createdAt': createdAt.millisecondsSinceEpoch,
         'created_at': createdAt.millisecondsSinceEpoch,
         'added_by': addedBy,
@@ -52,7 +71,8 @@ class Bangle {
     String? imageRemotePath,
     bool clearImageRemotePath = false,
     List<double>? imageEmbedding,
-    int? quantity,
+    int? sets,
+    int? boxes,
     String? addedBy,
   }) =>
       Bangle(
@@ -66,8 +86,8 @@ class Bangle {
         description: description,
         color: color,
         size: size,
-        unit: unit,
-        quantity: quantity ?? this.quantity,
+        sets: sets ?? this.sets,
+        boxes: boxes ?? this.boxes,
         createdAt: createdAt,
         addedBy: addedBy ?? this.addedBy,
       );
@@ -81,8 +101,10 @@ class Bangle {
         description: m['description'] as String,
         color: m['color'] as String,
         size: m['size'] as String,
-        unit: m['unit'] as String,
-        quantity: m['quantity'] as int,
+        unit: m['unit'] as String?,
+        quantity: (m['quantity'] as num?)?.toInt(),
+        sets: (m['sets'] as num?)?.toInt(),
+        boxes: (m['boxes'] as num?)?.toInt(),
         createdAt: DateTime.fromMillisecondsSinceEpoch(
             (m['created_at'] ?? m['createdAt']) as int),
         addedBy: m['added_by'] as String? ?? 'staff',
@@ -101,5 +123,13 @@ class Bangle {
       }
       return element.toDouble();
     }).toList(growable: false);
+  }
+
+  static String _unitLabel(int sets, int boxes, String? fallback) {
+    if (sets > 0 && boxes > 0) return 'Set + Box';
+    if (sets > 0) return 'Set';
+    if (boxes > 0) return 'Box';
+    if (fallback?.toLowerCase() == 'set') return 'Set';
+    return 'Box';
   }
 }

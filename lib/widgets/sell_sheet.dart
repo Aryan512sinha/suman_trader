@@ -35,8 +35,8 @@ Future<int?> commitSale({
   return qty;
 }
 
-Future<int?> showSellSheet(BuildContext context, Bangle bangle) {
-  return showModalBottomSheet<int>(
+Future<StockSale?> showSellSheet(BuildContext context, Bangle bangle) {
+  return showModalBottomSheet<StockSale>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -53,53 +53,91 @@ class SellSheet extends StatefulWidget {
   State<SellSheet> createState() => _SellSheetState();
 }
 
-class _SellSheetState extends State<SellSheet> {
-  late final TextEditingController _qty;
+class StockSale {
+  const StockSale({required this.sets, required this.boxes});
 
-  int get _available => widget.bangle.quantity;
+  final int sets;
+  final int boxes;
+}
+
+String? validateStockSale({
+  required String setsInput,
+  required String boxesInput,
+  required int availableSets,
+  required int availableBoxes,
+}) {
+  final sets = int.tryParse(setsInput.trim());
+  final boxes = int.tryParse(boxesInput.trim());
+  if (sets == null || boxes == null || sets < 0 || boxes < 0) {
+    return 'Enter valid set and box quantities';
+  }
+  if (sets + boxes < 1) return 'Enter at least 1 set or box';
+  if (sets > availableSets || boxes > availableBoxes) {
+    return 'Available: $availableSets sets and $availableBoxes boxes';
+  }
+  return null;
+}
+
+Future<StockSale?> commitStockSale({
+  required int id,
+  required int availableSets,
+  required int availableBoxes,
+  required String setsInput,
+  required String boxesInput,
+}) async {
+  if (validateStockSale(
+        setsInput: setsInput,
+        boxesInput: boxesInput,
+        availableSets: availableSets,
+        availableBoxes: availableBoxes,
+      ) !=
+      null) {
+    return null;
+  }
+  final sale = StockSale(
+    sets: int.parse(setsInput.trim()),
+    boxes: int.parse(boxesInput.trim()),
+  );
+  await DbHelper.instance.sellStock(
+    id: id,
+    sets: sale.sets,
+    boxes: sale.boxes,
+  );
+  return sale;
+}
+
+class _SellSheetState extends State<SellSheet> {
+  late final TextEditingController _sets;
+  late final TextEditingController _boxes;
 
   @override
   void initState() {
     super.initState();
-    _qty = TextEditingController(text: '1');
-    _qty.addListener(() => setState(() {}));
+    _sets = TextEditingController(text: '0');
+    _boxes = TextEditingController(text: '0');
+    _sets.addListener(() => setState(() {}));
+    _boxes.addListener(() => setState(() {}));
   }
 
   @override
   void dispose() {
-    _qty.dispose();
+    _sets.dispose();
+    _boxes.dispose();
     super.dispose();
-  }
-
-  void _setQty(int value) {
-    _qty.text = value.clamp(1, _available).toString();
-  }
-
-  Widget _quickChip(BuildContext context, String label, int amount) {
-    final enabled = amount <= _available;
-    return ChoiceChip(
-      label: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
-        child: Text(label),
-      ),
-      selected: parseSellQuantity(_qty.text) == amount,
-      showCheckmark: false,
-      onSelected: enabled ? (_) => _setQty(amount) : null,
-      labelStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
-            color: enabled
-                ? Theme.of(context).colorScheme.onSurface
-                : Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final error = validateSellQuantity(_qty.text, _available);
-    final qty = parseSellQuantity(_qty.text);
-    final remaining = error == null ? _available - qty! : null;
+    final error = validateStockSale(
+      setsInput: _sets.text,
+      boxesInput: _boxes.text,
+      availableSets: widget.bangle.sets,
+      availableBoxes: widget.bangle.boxes,
+    );
+    final sets = int.tryParse(_sets.text) ?? 0;
+    final boxes = int.tryParse(_boxes.text) ?? 0;
 
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
@@ -115,7 +153,7 @@ class _SellSheetState extends State<SellSheet> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text('Sell ${widget.bangle.unit}s', style: theme.textTheme.titleLarge),
+                  Text('Sell stock', style: theme.textTheme.titleLarge),
                   const SizedBox(height: 16),
                   Row(
                     children: [
@@ -144,7 +182,7 @@ class _SellSheetState extends State<SellSheet> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              '${widget.bangle.size} · $_available ${widget.bangle.unit} available',
+                              '${widget.bangle.size} · ${widget.bangle.sets} sets · ${widget.bangle.boxes} boxes available',
                               style: theme.textTheme.bodySmall,
                             ),
                           ],
@@ -153,57 +191,34 @@ class _SellSheetState extends State<SellSheet> {
                     ],
                   ),
                   const SizedBox(height: 24),
-                  Text('How many?', style: theme.textTheme.titleMedium),
+                  Text('Quantity to sell', style: theme.textTheme.titleMedium),
                   const SizedBox(height: 12),
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      IconButton.filledTonal(
-                        tooltip: 'Decrease quantity',
-                        onPressed: (qty ?? 1) > 1 ? () => _setQty((qty ?? 1) - 1) : null,
-                        icon: const Icon(Icons.remove),
-                      ),
-                      SizedBox(
-                        width: 92,
+                      Expanded(
                         child: TextField(
-                          controller: _qty,
-                          textAlign: TextAlign.center,
+                          controller: _sets,
                           keyboardType: TextInputType.number,
-                          textInputAction: TextInputAction.done,
-                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                          style: theme.textTheme.headlineSmall?.copyWith(
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          decoration: InputDecoration(
+                            labelText: 'Sets (max ${widget.bangle.sets})',
                           ),
-                          decoration: const InputDecoration(hintText: 'Qty'),
-                          onSubmitted: (_) {
-                            if (error == null) Navigator.pop(context, qty);
-                          },
                         ),
                       ),
-                      IconButton.filledTonal(
-                        tooltip: 'Increase quantity',
-                        onPressed: qty != null && qty < _available
-                            ? () => _setQty(qty + 1)
-                            : null,
-                        icon: const Icon(Icons.add),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      _quickChip(context, '1', 1),
-                      _quickChip(context, '5', 5),
-                      _quickChip(context, '10', 10),
-                      ChoiceChip(
-                        label: const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 14),
-                          child: Text('All'),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: _boxes,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          decoration: InputDecoration(
+                            labelText: 'Boxes (max ${widget.bangle.boxes})',
+                          ),
                         ),
-                        selected: qty == _available,
-                        showCheckmark: false,
-                        onSelected: (_) => _setQty(_available),
                       ),
                     ],
                   ),
@@ -211,19 +226,29 @@ class _SellSheetState extends State<SellSheet> {
                   Semantics(
                     liveRegion: true,
                     child: Text(
-                      error ?? 'Remaining after sale: $remaining ${widget.bangle.unit}',
+                      error ??
+                          'Remaining: ${widget.bangle.sets - sets} sets · ${widget.bangle.boxes - boxes} boxes',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        color: error == null ? scheme.onSurfaceVariant : scheme.error,
-                        fontWeight: error == null ? FontWeight.w500 : FontWeight.w600,
+                        color: error == null
+                            ? scheme.onSurfaceVariant
+                            : scheme.error,
+                        fontWeight:
+                            error == null ? FontWeight.w500 : FontWeight.w600,
                       ),
                     ),
                   ),
                   const SizedBox(height: 20),
                   FilledButton(
-                    onPressed: error == null ? () => Navigator.pop(context, qty) : null,
-                    style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
-                    child: Text(qty == null ? 'Confirm sale' : 'Sell $qty ${widget.bangle.unit}'),
+                    onPressed: error == null
+                        ? () => Navigator.pop(
+                              context,
+                              StockSale(sets: sets, boxes: boxes),
+                            )
+                        : null,
+                    style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(52)),
+                    child: const Text('Confirm sale'),
                   ),
                 ],
               ),
