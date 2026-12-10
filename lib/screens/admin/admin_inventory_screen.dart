@@ -11,6 +11,7 @@ import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
 import '../../services/bangle_embedding_service.dart';
 import '../../state/auth_session.dart';
+import '../../sync/sync_reload_mixin.dart';
 import '../../sync/sync_service.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/bangle_image.dart';
@@ -25,7 +26,8 @@ class AdminInventoryScreen extends StatefulWidget {
   State<AdminInventoryScreen> createState() => _AdminInventoryScreenState();
 }
 
-class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
+class _AdminInventoryScreenState extends State<AdminInventoryScreen>
+    with SyncAndReloadMixin<AdminInventoryScreen> {
   final _picker = ImagePicker();
   List<Bangle> _items = [];
   List<Bangle> _rankedMatches = [];
@@ -33,7 +35,6 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
   String _selectedType = kBangleTypes.first;
   String? _photoPath;
   String? _loadError;
-  String? _syncWarning;
   String? _searchError;
   List<double>? _queryEmbedding;
   int _unavailableImages = 0;
@@ -58,23 +59,6 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
     try {
       var items = await DbHelper.instance.getAll();
       if (mounted) setState(() => _items = items);
-      if (Supabase.instance.isInitialized &&
-          Supabase.instance.client.auth.currentUser != null) {
-        try {
-          await SyncService.instance.sync();
-          items = await DbHelper.instance.getAll();
-          if (mounted) {
-            setState(() {
-              _items = items;
-              _syncWarning = null;
-            });
-          }
-        } catch (error) {
-          if (mounted) {
-            setState(() => _syncWarning = 'Cloud sync failed: $error');
-          }
-        }
-      }
     } catch (error) {
       if (mounted) setState(() => _loadError = error.toString());
     } finally {
@@ -177,7 +161,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
           await SyncService.instance.push();
         } catch (error) {
           if (mounted) {
-            setState(() => _syncWarning = 'Cloud sync failed: $error');
+            _snack('Cloud sync failed: $error', error: true);
           }
         }
       }
@@ -269,7 +253,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
           ],
         ),
         actions: [
-          SyncButton(onDone: () async {}),
+          SyncButton(onDone: _loadInventory, busy: syncing),
           IconButton(
             tooltip: 'Settings',
             onPressed: () => Navigator.of(context).push(
@@ -288,7 +272,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: _loadInventory,
+        onRefresh: () => syncAndReload(_loadInventory),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
@@ -334,10 +318,6 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen> {
             if (_searchError != null) ...[
               const SizedBox(height: 8),
               _statusMessage(_searchError!, textTheme, isError: true),
-            ],
-            if (_syncWarning != null) ...[
-              const SizedBox(height: 8),
-              _statusMessage(_syncWarning!, textTheme, isError: true),
             ],
             if (_unavailableImages > 0) ...[
               const SizedBox(height: 8),
