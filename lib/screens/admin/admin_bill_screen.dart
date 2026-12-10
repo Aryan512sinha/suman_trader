@@ -4,10 +4,15 @@ import 'package:material_ui/material_ui.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
 import '../../models/box_inventory.dart';
+<<<<<<< HEAD
 import 'bill_history_screen.dart';
 import 'bill_preview_screen.dart';
+=======
+import '../../sync/sync_reload_mixin.dart';
+>>>>>>> 4be4c0f (Pull-to-refresh sync for admin screens)
 import '../../theme/app_colors.dart';
 import '../../widgets/bangle_image.dart';
+import '../../widgets/sync_button.dart';
 
 class AdminBillScreen extends StatefulWidget {
   const AdminBillScreen({
@@ -23,7 +28,8 @@ class AdminBillScreen extends StatefulWidget {
   State<AdminBillScreen> createState() => _AdminBillScreenState();
 }
 
-class _AdminBillScreenState extends State<AdminBillScreen> {
+class _AdminBillScreenState extends State<AdminBillScreen>
+    with SyncAndReloadMixin<AdminBillScreen> {
   static const _customerTypes = {
     'Wholesaler': 'wholesaler',
     'Retailer': 'retail',
@@ -456,12 +462,15 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
               );
             },
           ),
+          SyncButton(onDone: _loadStock, busy: syncing),
         ],
       ),
       body: Column(
         children: [
           Expanded(
-            child: ListView(
+            child: RefreshIndicator(
+              onRefresh: () => syncAndReload(_loadStock),
+              child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
               children: [
                 _fieldLabel('Customer type', textTheme),
@@ -552,6 +561,7 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
                 _totalCard(textTheme),
               ],
             ),
+          ),
           ),
           SafeArea(
             top: false,
