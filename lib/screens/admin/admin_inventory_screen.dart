@@ -161,7 +161,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
           await SyncService.instance.push();
         } catch (error) {
           if (mounted) {
-            _snack('Cloud sync failed: $error', error: true);
+            snack('Cloud sync failed: $error', error: true);
           }
         }
       }

@@ -441,7 +441,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
               style: textTheme.titleLarge?.copyWith(color: Colors.white),
             ),
           ],
-          actions: [
+        ),
+        actions: [
           SyncButton(onDone: _loadStock, busy: syncing),
         ],
       ),
