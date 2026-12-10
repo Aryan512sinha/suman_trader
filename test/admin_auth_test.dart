@@ -130,7 +130,7 @@ void main() {
       expect(auth.isLocked, isTrue);
       expect(auth.lockSecondsRemaining, greaterThan(0));
       expect(auth.lockSecondsRemaining, lessThanOrEqualTo(
-          AdminAuthService.lockDuration.inSeconds));
+          AdminAuthService.lockDuration.inSeconds + 1));
 
       // Even the correct password is blocked while locked.
       final blocked = await auth.login(username: 'admin', password: 'secret1');

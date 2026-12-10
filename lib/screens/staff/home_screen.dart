@@ -20,6 +20,7 @@ import '../../widgets/photo_viewer.dart';
 import '../../widgets/sell_sheet.dart';
 import '../../widgets/shimmer_card.dart';
 import '../../state/auth_session.dart';
+import '../../sync/sync_service.dart';
 import 'add_edit_screen.dart';
 import '../auth/login_screen.dart';
 
@@ -44,6 +45,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isGrid = false;
   bool _loading = true;
   bool _didAnimateFirstLoad = false;
+  bool _syncing = false;
 
   // Derived values are refreshed only when data or filters change, never in build().
   List<Bangle> _visible = [];
@@ -102,6 +104,34 @@ class _HomeScreenState extends State<HomeScreen> {
     _stock.replaceAll(data);
     setState(() => _loading = false);
     _startStaggerTimer();
+  }
+
+  void _snack(String msg, {bool error = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(msg),
+        backgroundColor: error ? const Color(0xFFB3261E) : const Color(0xFF0F4D3A),
+        duration: const Duration(seconds: 5),
+      ));
+  }
+
+  Future<void> _syncAndReload() async {
+    setState(() => _syncing = true);
+    try {
+      final result = await SyncService.instance.sync();
+      if (result.isOk) {
+        _snack('Sync complete');
+      } else {
+        _snack(result.message, error: true);
+      }
+    } catch (e) {
+      _snack('Sync failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+      await _loadInitial();
+    }
   }
 
   void _startStaggerTimer() {
@@ -251,7 +281,7 @@ class _HomeScreenState extends State<HomeScreen> {
           : null,
       body: SlidableAutoCloseBehavior(
         child: RefreshIndicator(
-          onRefresh: _loadInitial,
+          onRefresh: _syncAndReload,
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
@@ -406,7 +436,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         const SizedBox(width: 4),
-        SyncButton(onDone: _loadInitial),
+        SyncButton(onDone: _loadInitial, busy: _syncing),
         const SizedBox(width: 4),
         Semantics(
           button: true,

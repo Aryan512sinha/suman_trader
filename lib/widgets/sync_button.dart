@@ -1,15 +1,17 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../sync/sync_service.dart';
 
 class SyncButton extends StatefulWidget {
-  const SyncButton({super.key, this.color = Colors.white, this.onDone});
+  const SyncButton({super.key, this.color, this.onDone, this.busy = false});
 
-  final Color color;
+  final Color? color;
 
   /// Reload the stock list after a sync (same function pull-to-refresh uses).
   final Future<void> Function()? onDone;
+
+  /// External busy state (e.g. pull-to-refresh) that also disables the button.
+  final bool busy;
 
   @override
   State<SyncButton> createState() => _SyncButtonState();
@@ -59,17 +61,19 @@ class _SyncButtonState extends State<SyncButton> {
 
   @override
   Widget build(BuildContext context) {
+    final effectiveBusy = _busy || widget.busy;
+    final iconColor = widget.color ?? Theme.of(context).iconTheme.color ?? Colors.white;
     return IconButton(
       tooltip: 'Sync now',
-      onPressed: _busy ? null : _run,
-      icon: _busy
+      onPressed: effectiveBusy ? null : _run,
+      icon: effectiveBusy
           ? SizedBox(
               width: 20,
               height: 20,
               child: CircularProgressIndicator(
-                  strokeWidth: 2, color: widget.color),
+                  strokeWidth: 2, color: iconColor),
             )
-          : Icon(Icons.sync, color: widget.color),
+          : Icon(Icons.sync, color: iconColor),
     );
   }
 }

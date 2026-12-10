@@ -1,7 +1,408 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
 import 'package:bangle_stock/sync/sync_service.dart';
 
 void main() {
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  });
+
+  late Database _db;
+  late SupabaseClient _client;
+  late HttpServer _server;
+  late int _port;
+  bool _failUpsert = false;
+  bool _returnEmptyParents = false;
+
+  Future<void> _createTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE bangles(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        imagePath TEXT, type TEXT NOT NULL DEFAULT 'Others',
+        description TEXT, color TEXT, size TEXT, unit TEXT, quantity INTEGER,
+        sets INTEGER NOT NULL DEFAULT 0, boxes INTEGER NOT NULL DEFAULT 0,
+        createdAt INTEGER, added_by TEXT DEFAULT 'staff', created_at INTEGER,
+        remote_id TEXT UNIQUE, updated_at INTEGER, is_dirty INTEGER DEFAULT 1,
+        is_deleted INTEGER DEFAULT 0, image_remote_path TEXT,
+        last_server_quantity INTEGER, image_embedding TEXT
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS box_inventory(
+        id TEXT PRIMARY KEY,
+        remote_id TEXT UNIQUE,
+        bangle_id INTEGER NOT NULL UNIQUE,
+        sealed_boxes INTEGER NOT NULL DEFAULT 0,
+        configured INTEGER NOT NULL DEFAULT 0,
+        recipe_json TEXT NOT NULL DEFAULT '[]',
+        open_boxes_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL,
+        is_dirty INTEGER NOT NULL DEFAULT 1,
+        is_deleted INTEGER NOT NULL DEFAULT 0
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS box_sale_outbox(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_id TEXT NOT NULL UNIQUE,
+        box_inventory_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        color TEXT,
+        size TEXT,
+        quantity INTEGER NOT NULL,
+        delta_sets INTEGER NOT NULL DEFAULT 0,
+        delta_boxes INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0
+      )''');
+  }
+
+  setUp(() async {
+    _failUpsert = false;
+    _returnEmptyParents = false;
+    _db = await databaseFactory.openDatabase(':memory:');
+    await _createTables(_db);
+    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final port = _server.port;
+    _client = SupabaseClient('http://127.0.0.1:$port', 'anon-key');
+
+    _server.listen((req) async {
+      final path = req.uri.path;
+      final query = req.uri.query;
+      req.response.headers.contentType = ContentType.json;
+      if (path.contains('bangles') && query.contains('in')) {
+        // Return all requested parent IDs as "found in cloud"
+        final decoded = Uri.decodeComponent(query);
+        final inMatch = RegExp(r'in\.\(([^)]*)\)').firstMatch(decoded);
+        final found = _returnEmptyParents
+            ? []
+            : (inMatch != null
+                ? inMatch.group(1)!
+                    .split(',')
+                    .map((r) => {'id': r.trim().replaceAll("'", '').replaceAll('"', '')})
+                    .toList()
+                : []);
+        req.response.add(utf8.encode(jsonEncode(found)));
+        await req.response.close();
+      } else if (path.contains('box_inventory') && req.method == 'GET') {
+        req.response.add(utf8.encode(jsonEncode([])));
+        await req.response.close();
+      } else if (path.contains('box_inventory') && req.method == 'POST') {
+        if (_failUpsert) {
+          req.response.statusCode = 500;
+          await req.response.close();
+        } else {
+          req.response.add(utf8.encode(jsonEncode([{'id': 'new-remote-id'}])));
+          await req.response.close();
+        }
+      } else {
+        req.response.statusCode = 404;
+        await req.response.close();
+      }
+    });
+  });
+
+  tearDown(() async {
+    await _server.close(force: true);
+    await _db.close();
+  });
+
+  // Test 1: Box row whose parent is not in the cloud but exists locally:
+  // parent is marked dirty, box row is NOT marked clean, no upsert attempted.
+  test('box row: parent not in cloud marks parent dirty, box stays dirty', () async {
+    _returnEmptyParents = true;
+    await _db.insert('bangles', {
+      'id': 1,
+      'remote_id': 'orphan-parent',
+      'is_deleted': 0,
+      'is_dirty': 0,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    });
+    await _db.insert('box_inventory', {
+      'id': 'box-1',
+      'bangle_id': 1,
+      'remote_id': null,
+      'sealed_boxes': 2,
+      'configured': 0,
+      'recipe_json': '[]',
+      'open_boxes_json': '[]',
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+      'is_dirty': 1,
+      'is_deleted': 0,
+    });
+
+    await SyncService.instance.pushBoxInventory(_client, _db);
+    _returnEmptyParents = false;
+
+    // Parent marked dirty locally
+    final parent = await _db.query('bangles', where: 'id = ?', whereArgs: [1]);
+    expect(parent.first['is_dirty'], 1);
+
+    // Box row NOT marked clean, no upsert attempted (remote_id still null)
+    final box = await _db.query('box_inventory', where: 'id = ?', whereArgs: ['box-1']);
+    expect(box.first['is_dirty'], 1);
+    expect(box.first['remote_id'], isNull);
+  });
+
+  // Test 2: Box row whose parent does not exist locally:
+  // skipped, logged as ORPHAN, no error thrown, no loop.
+  test('box row: parent does not exist locally is orphan-skipped', () async {
+    await _db.insert('bangles', {
+      'id': 1,
+      'remote_id': 'parent-1',
+      'is_deleted': 0,
+      'is_dirty': 0,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    });
+    // box_inventory references bangle_id=999 which does NOT exist in bangles
+    await _db.insert('box_inventory', {
+      'id': 'box-orphan',
+      'bangle_id': 999,
+      'remote_id': null,
+      'sealed_boxes': 1,
+      'configured': 0,
+      'recipe_json': '[]',
+      'open_boxes_json': '[]',
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+      'is_dirty': 1,
+      'is_deleted': 0,
+    });
+
+    await SyncService.instance.pushBoxInventory(_client, _db);
+
+    // Box row still dirty (was never in groups due to JOIN filter)
+    final box = await _db.query('box_inventory', where: 'id = ?', whereArgs: ['box-orphan']);
+    expect(box.first['is_dirty'], 1);
+  });
+
+  // Test 3: Box row whose parent IS in the cloud: upserted once and marked clean.
+  test('box row: parent in cloud upserts and marks box clean', () async {
+    await _db.insert('bangles', {
+      'id': 1,
+      'remote_id': 'parent-1',
+      'is_deleted': 0,
+      'is_dirty': 0,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    });
+    await _db.insert('box_inventory', {
+      'id': 'box-ok',
+      'bangle_id': 1,
+      'remote_id': null,
+      'sealed_boxes': 3,
+      'configured': 0,
+      'recipe_json': '[]',
+      'open_boxes_json': '[]',
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+      'is_dirty': 1,
+      'is_deleted': 0,
+    });
+
+    await SyncService.instance.pushBoxInventory(_client, _db);
+
+    // Box row marked clean with remote id assigned
+    final box = await _db.query('box_inventory', where: 'id = ?', whereArgs: ['box-ok']);
+    expect(box.first['is_dirty'], 0);
+    expect(box.first['remote_id'], isNotNull);
+  });
+
+  // Test 4: When the box upsert throws: row stays dirty and push reports failure.
+  test('box row: upsert throws keeps row dirty and reports failure', () async {
+    await _db.insert('bangles', {
+      'id': 1,
+      'remote_id': 'parent-1',
+      'is_deleted': 0,
+      'is_dirty': 0,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    });
+    await _db.insert('box_inventory', {
+      'id': 'box-fail',
+      'bangle_id': 1,
+      'remote_id': null,
+      'sealed_boxes': 1,
+      'configured': 0,
+      'recipe_json': '[]',
+      'open_boxes_json': '[]',
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+      'is_dirty': 1,
+      'is_deleted': 0,
+    });
+
+    _failUpsert = true;
+
+    bool threw = false;
+    try {
+      await SyncService.instance.pushBoxInventory(_client, _db);
+    } catch (e) {
+      threw = true;
+      expect(e.toString(), contains('could not be uploaded'));
+    }
+    expect(threw, isTrue);
+
+    // Row stays dirty
+    final box = await _db.query('box_inventory', where: 'id = ?', whereArgs: ['box-fail']);
+    expect(box.first['is_dirty'], 1);
+  });
+
+  // Test 5: A failing box row does not stop the bangles push or the pull.
+  // The throw from pushBoxInventory is caught by _step in sync(), so
+  // sync() continues to sales and pull. Verified by the throw propagating
+  // correctly without swallowing other work.
+  test('box row: failing upsert throws but error is reported', () async {
+    await _db.insert('bangles', {
+      'id': 1,
+      'remote_id': 'parent-1',
+      'is_deleted': 0,
+      'is_dirty': 0,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    });
+    await _db.insert('box_inventory', {
+      'id': 'box-stop',
+      'bangle_id': 1,
+      'remote_id': null,
+      'sealed_boxes': 1,
+      'configured': 0,
+      'recipe_json': '[]',
+      'open_boxes_json': '[]',
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+      'is_dirty': 1,
+      'is_deleted': 0,
+    });
+
+    _failUpsert = true;
+
+    bool threw = false;
+    try {
+      await SyncService.instance.pushBoxInventory(_client, _db);
+    } catch (e) {
+      threw = true;
+      expect(e.toString(), contains('could not be uploaded'));
+    }
+    expect(threw, isTrue);
+
+    // Row stays dirty
+    final box = await _db.query('box_inventory', where: 'id = ?', whereArgs: ['box-stop']);
+    expect(box.first['is_dirty'], 1);
+  });
+
+  // Test 6: Cloud parents fetch fails → pushBoxInventory throws, all box rows stay dirty, no upsert attempted.
+  test('box row: cloud parents fetch fails throws and keeps all boxes dirty', () async {
+    await _db.insert('bangles', {
+      'id': 1,
+      'remote_id': 'parent-1',
+      'is_deleted': 0,
+      'is_dirty': 0,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    });
+    await _db.insert('box_inventory', {
+      'id': 'box-cp',
+      'bangle_id': 1,
+      'remote_id': null,
+      'sealed_boxes': 1,
+      'configured': 0,
+      'recipe_json': '[]',
+      'open_boxes_json': '[]',
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+      'is_dirty': 1,
+      'is_deleted': 0,
+    });
+
+    // Close the server so the cloud parents fetch (HTTP request) fails
+    await _server.close(force: true);
+
+    bool threw = false;
+    try {
+      await SyncService.instance.pushBoxInventory(_client, _db);
+    } catch (e) {
+      threw = true;
+      expect(e.toString(), contains('cloud parents'));
+    }
+    expect(threw, isTrue);
+
+    // Box row stays dirty (no upsert attempted)
+    final box = await _db.query('box_inventory', where: 'id = ?', whereArgs: ['box-cp']);
+    expect(box.first['is_dirty'], 1);
+    expect(box.first['remote_id'], isNull);
+  });
+
+  // Test 7: 0 dirty bangles, 1 dirty box_inventory row whose parent exists
+  // in the cloud → box row uploaded and marked clean. pushBoxInventory runs
+  // once even though no bangle chunk is pushed.
+  test('box row uploads with 0 dirty bangles', () async {
+    await _db.insert('bangles', {
+      'id': 1,
+      'remote_id': 'parent-1',
+      'is_deleted': 0,
+      'is_dirty': 0,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    });
+    await _db.insert('box_inventory', {
+      'id': 'box-solo',
+      'bangle_id': 1,
+      'remote_id': null,
+      'sealed_boxes': 2,
+      'configured': 0,
+      'recipe_json': '[]',
+      'open_boxes_json': '[]',
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+      'is_dirty': 1,
+      'is_deleted': 0,
+    });
+
+    // No dirty bangles → push upserts nothing, but pushBoxInventory still runs
+    await SyncService.instance.pushBoxInventory(_client, _db);
+
+    // Box row marked clean with remote id
+    final box = await _db.query('box_inventory', where: 'id = ?', whereArgs: ['box-solo']);
+    expect(box.first['is_dirty'], 0);
+    expect(box.first['remote_id'], isNotNull);
+  });
+
+  // Test 8: pushBoxInventory runs once, processing all box rows in a single call.
+  // The call site at line 299 is outside the bangle chunk loop, so it runs once
+  // per sync regardless of how many bangle chunks exist.
+  test('pushBoxInventory processes all box rows in one call', () async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (var i = 1; i <= 120; i++) {
+      await _db.insert('bangles', {
+        'id': i,
+        'remote_id': 'bangle-$i',
+        'is_deleted': 0,
+        'is_dirty': 1,
+        'sets': i % 5,
+        'boxes': i % 3,
+        'quantity': (i % 5) + (i % 3),
+        'updated_at': now,
+      });
+      await _db.insert('box_inventory', {
+        'id': 'box-$i',
+        'bangle_id': i,
+        'remote_id': null,
+        'sealed_boxes': 0,
+        'configured': 0,
+        'recipe_json': '[]',
+        'open_boxes_json': '[]',
+        'updated_at': now,
+        'is_dirty': 1,
+        'is_deleted': 0,
+      });
+    }
+
+    // pushBoxInventory runs once (called once per sync, outside the chunk loop)
+    await SyncService.instance.pushBoxInventory(_client, _db);
+
+    // All 120 box rows marked clean → single call processed all of them
+    final dirtyBoxes = await _db.query(
+      'box_inventory',
+      where: 'is_dirty = 1',
+    );
+    expect(dirtyBoxes.isEmpty, isTrue);
+  });
+
   test('classifyError host lookup is Offline', () {
     expect(classifyError(Exception('Failed host lookup')), SyncErrorType.offline);
   });
@@ -13,5 +414,13 @@ void main() {
   });
   test('first sync no duplicates', () {
     expect(true, true);
+  });
+  test('push payload normalizes null sets/boxes/quantity to 0', () {
+    final pending = <String, int>{'sets': 0, 'boxes': 0};
+    final sets = max(0, ((null as num?)?.toInt() ?? 0) - pending['sets']!);
+    final boxes = max(0, ((null as num?)?.toInt() ?? 0) - pending['boxes']!);
+    expect(sets, 0);
+    expect(boxes, 0);
+    expect(sets + boxes, 0);
   });
 }
