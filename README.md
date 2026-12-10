@@ -31,10 +31,39 @@ A local-first Flutter app for managing bangle wholesale stock on-device.
 - Serif headings (Playfair Display) for brand titles
 - Admin Settings includes Staff accounts management via Supabase (add, reset password, enable/disable)
 
+## Sync (Supabase)
+
+- Offline-first sync: changes are queued locally in an `outbox` table (`sqflite`) and pushed to Supabase when online; cloud changes are pulled down and merged locally.
+- `lib/sync/sync_service.dart` — push/pull engine with conflict-safe upserts (`onConflict: 'bangle_id'`), dirty tracking, and nullable-field normalization (`sets`, `boxes`, `quantity` default to `0`).
+- `lib/widgets/sync_button.dart` — `SyncButton` that spins/disables while syncing and shows success/error SnackBars.
+- `lib/sync/sync_reload_mixin.dart` — `SyncAndReloadMixin<T>` shared by staff/admin list screens for pull-to-refresh + sync button reuse.
+- Staff photo lazy-loading: `lib/widgets/bangle_image.dart` downloads a remote photo to the local cache when the local file is missing.
+- `lib/db/db_helper.dart` — schema version 10 with `outbox` table; defensive create at DB open for existing installs.
+- `lib/services/staff_session.dart` — `StaffSession.verifyAndSave` uses a temporary Supabase client and never touches the main session.
+- Auth maps usernames to `username@sumantraders.app`; admin login tries Supabase then falls back to local.
+
+### Supabase setup
+
+Config is provided at build time via `--dart-define` or a git-ignored `lib/config/supabase_config.dart`. Schema with RLS policies and RPCs lives in `supabase/schema.sql`.
+
+Run migrations in order in the Supabase SQL Editor:
+
+1. `supabase/migrations/20261207_separate_stock_counts.sql`
+2. `supabase/migrations/20261208_box_composition_inventory.sql`
+
+### Checks
+
+```bash
+flutter analyze
+flutter test
+```
+
+
 ## Tech Stack
 
 - Flutter / Dart (`sdk: >=3.0.0 <4.0.0`)
 - `sqflite` + `path` for local database
+- `supabase_flutter` / `supabase` for cloud sync and auth
 - `image_picker` for camera/gallery images
 - `path_provider` for app document storage
 - `flutter_slidable`, `animations`, `shimmer`, `photo_view` for UI
@@ -49,7 +78,12 @@ lib/
   main.dart                         # App entry point and theme selection
   constants.dart                    # Color/size/unit options, swatches, low-stock threshold
   models/bangle.dart                # Bangle data model
-  db/db_helper.dart                 # SQLite CRUD, sale/undo restore helpers and migrations
+  db/db_helper.dart                 # SQLite CRUD, sale/undo restore helpers, migrations and outbox table
+  sync/
+    sync_service.dart               # Push/pull sync engine with dirty tracking and conflict-safe upserts
+    sync_reload_mixin.dart          # Shared pull-to-refresh + sync-button logic for list screens
+  services/
+    staff_session.dart              # Staff session: temporary Supabase client, never touches main session
   theme/
     app_theme.dart                  # Material 3 light/dark theme and global styles
     app_colors.dart                 # Central brand palette (dark green, gold, cream, beige)
@@ -74,6 +108,8 @@ lib/
   widgets/
     bangle_image.dart               # Shared photo, placeholder, Hero and semantics
     bangle_card.dart                # Compact/grid stock card
+    sync_button.dart                # Spinning/disabling sync button with success/error SnackBars
+    sync_status_chip.dart           # Sync status indicator chip
     stock_badge.dart                # In stock / low / out badges
     color_dot.dart                  # Color-name swatch
     sell_sheet.dart                 # Sell flow, validation and commit helper
@@ -171,3 +207,4 @@ dart run flutter_native_splash:create
 - Undo for delete restores the original database row; the image file is never deleted, so the photo returns with it.
 - The low-stock threshold is `kLowStockThreshold` in `lib/constants.dart`.
 - `test/widget_test.dart` now contains real stock/sale tests, not the Flutter template.
+- Sync changes are queued locally in the `outbox` table (`sqflite`) and pushed to Supabase when online; cloud changes are pulled and merged locally. Schema version 10 adds the `outbox` table via `onUpgrade` with a defensive create at DB open for existing installs.
