@@ -4,14 +4,14 @@ import 'sync_service.dart';
 
 /// Shared pull-to-refresh / sync-button behaviour for list screens.
 ///
-/// Provides [_syncing], [_snack] and [syncAndReload] so staff and admin
+/// Provides [_syncing], [snack] and [syncAndReload] so staff and admin
 /// screens reuse the same logic instead of copying it.
 mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
   bool _syncing = false;
 
   bool get syncing => _syncing;
 
-  void _snack(String msg, {bool error = false}) {
+  void snack(String msg, {bool error = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -31,12 +31,12 @@ mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
     try {
       final result = await SyncService.instance.sync();
       if (result.isOk) {
-        _snack('Sync complete');
+        snack('Sync complete');
       } else {
-        _snack(result.message, error: true);
+        snack(result.message, error: true);
       }
     } catch (e) {
-      _snack('Sync failed: $e', error: true);
+      snack('Sync failed: $e', error: true);
     } finally {
       if (mounted) setState(() => _syncing = false);
       await reload();

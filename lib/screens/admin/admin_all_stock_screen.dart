@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
 import '../../sync/sync_reload_mixin.dart';
-import '../../sync/sync_service.dart';
 import '../../widgets/bangle_image.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/sync_button.dart';

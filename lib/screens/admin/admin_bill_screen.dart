@@ -4,12 +4,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
 import '../../models/box_inventory.dart';
-<<<<<<< HEAD
 import 'bill_history_screen.dart';
 import 'bill_preview_screen.dart';
-=======
 import '../../sync/sync_reload_mixin.dart';
->>>>>>> 4be4c0f (Pull-to-refresh sync for admin screens)
 import '../../theme/app_colors.dart';
 import '../../widgets/bangle_image.dart';
 import '../../widgets/sync_button.dart';
