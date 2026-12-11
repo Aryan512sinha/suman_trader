@@ -161,7 +161,14 @@ class SyncService {
     for (var i = 0; i < rows.length; i += 50) {
       final chunk = rows
           .sublist(i, min(i + 50, rows.length))
-          .map((e) => Map<String, dynamic>.from(e))
+          .map((e) {
+        final row = Map<String, dynamic>.from(e);
+        // Normalise older local rows that may have null sets/boxes/quantity
+        row['sets'] = (row['sets'] as num?)?.toInt() ?? 0;
+        row['boxes'] = (row['boxes'] as num?)?.toInt() ?? 0;
+        row['quantity'] = (row['quantity'] as num?)?.toInt() ?? 0;
+        return row;
+      })
           .toList();
 
       // Every row needs a remote id.
@@ -272,8 +279,13 @@ class SyncService {
       }
 
       if (payload.isNotEmpty) {
-        await client.from('bangles').upsert(payload, onConflict: 'id');
-        r.sent += payload.length;
+        try {
+          await client.from('bangles').upsert(payload, onConflict: 'id');
+          r.sent += payload.length;
+        } catch (e) {
+          debugPrint('[sync] upsert payload: $payload');
+          rethrow;
+        }
       }
 
       for (final row in sentRows) {
@@ -284,10 +296,10 @@ class SyncService {
         await _markClean(db, row);
       }
     }
-    await _pushBoxInventory(client, db);
+    await pushBoxInventory(client, db);
   }
 
-  Future<void> _pushBoxInventory(SupabaseClient client, Database db) async {
+  Future<void> pushBoxInventory(SupabaseClient client, Database db) async {
     final groups = await db.rawQuery('''
       SELECT x.*, b.remote_id AS bangle_remote_id
       FROM box_inventory x
@@ -297,35 +309,85 @@ class SyncService {
           SELECT 1 FROM box_sale_outbox o WHERE o.box_inventory_id = x.id
         )
     ''');
-    for (final group in groups) {
-      final remoteBangleId = group['bangle_remote_id'] as String?;
-      if (remoteBangleId == null || remoteBangleId.isEmpty) continue;
-      var remoteId = group['remote_id'] as String?;
-      if (remoteId == null || remoteId.isEmpty) {
-        final existing = await client
-            .from('box_inventory')
+
+    // box_inventory rows need their parent item (bangles) in the cloud first.
+    final parentIds = <String>{
+      for (final g in groups)
+        if (((g['bangle_remote_id'] as String?) ?? '').isNotEmpty)
+          g['bangle_remote_id'] as String
+    };
+    final cloudParents = <String>{};
+    if (parentIds.isNotEmpty) {
+      try {
+        final found = await client
+            .from('bangles')
             .select('id')
-            .eq('bangle_id', remoteBangleId)
-            .maybeSingle();
-        remoteId = existing?['id'] as String? ?? _uuidV4();
+            .inFilter('id', parentIds.toList());
+        for (final f in found) {
+          cloudParents.add(f['id'] as String);
+        }
+      } catch (e) {
+        debugPrint('[sync] box_inventory: could not fetch cloud parents: $e');
+        throw Exception('box_inventory: could not verify cloud parents');
       }
-      await client.from('box_inventory').upsert({
-        'id': remoteId,
-        'bangle_id': remoteBangleId,
-        'sealed_boxes': group['sealed_boxes'],
-        'configured': group['configured'] == 1,
-        'recipe': jsonDecode(group['recipe_json'] as String),
-        'open_boxes': jsonDecode(group['open_boxes_json'] as String),
-        'updated_at': DateTime.fromMillisecondsSinceEpoch(
-          group['updated_at'] as int,
-        ).toUtc().toIso8601String(),
-      }, onConflict: 'id');
-      await db.update(
-        'box_inventory',
-        {'remote_id': remoteId, 'is_dirty': 0},
-        where: 'id = ?',
-        whereArgs: [group['id']],
-      );
+    }
+
+    var boxErrors = 0;
+    for (final group in groups) {
+      final parent = (group['bangle_remote_id'] as String?) ?? '';
+      if (parent.isEmpty) {
+        debugPrint('[sync] box_inventory ${group['id']}: no parent id, skipped');
+        continue;
+      }
+
+      if (!cloudParents.contains(parent)) {
+        final n = await db.update(
+          'bangles',
+          {'is_dirty': 1},
+          where: 'remote_id = ? AND is_deleted = 0',
+          whereArgs: [parent],
+        );
+        debugPrint('[sync] box_inventory ${group['id']}: parent $parent is not '
+            'in the cloud (found on this phone: ${n > 0}); '
+            '${n > 0 ? 'will retry after the item uploads' : 'ORPHAN, skipped'}');
+        continue;
+      }
+
+      try {
+        var remoteId = group['remote_id'] as String?;
+        if (remoteId == null || remoteId.isEmpty) {
+          final existing = await client
+              .from('box_inventory')
+              .select('id')
+              .eq('bangle_id', parent)
+              .maybeSingle();
+          remoteId = existing?['id'] as String? ?? _uuidV4();
+        }
+        await client.from('box_inventory').upsert({
+          'id': remoteId,
+          'bangle_id': parent,
+          'sealed_boxes': group['sealed_boxes'],
+          'configured': group['configured'] == 1,
+          'recipe': jsonDecode(group['recipe_json'] as String),
+          'open_boxes': jsonDecode(group['open_boxes_json'] as String),
+          'updated_at': DateTime.fromMillisecondsSinceEpoch(
+                  group['updated_at'] as int)
+              .toUtc()
+              .toIso8601String(),
+        }, onConflict: 'bangle_id');
+        await db.update(
+          'box_inventory',
+          {'remote_id': remoteId, 'is_dirty': 0},
+          where: 'id = ?',
+          whereArgs: [group['id']],
+        );
+      } catch (e) {
+        boxErrors++;
+        debugPrint('[sync] box_inventory ${group['id']} FAILED: $e');
+      }
+    }
+    if (boxErrors > 0) {
+      throw Exception('$boxErrors box record(s) could not be uploaded');
     }
   }
 
