@@ -15,6 +15,7 @@ A local-first Flutter app for managing bangle wholesale stock on-device.
 - Create wholesaler and retailer bills with separate customer lists, multiple stock items, and colour selection from matching stock variants
 - Wholesaler bills calculate subtotal, percentage discount, paid amount, and due; retailer bills show the total only
 - Saving a bill records it locally and deducts the selected colour's set and box counts from stock in one transaction
+- Admin screens: inventory (type filter + photo match), all stock, bills (bill history, bill preview), wholesalers (add/edit/delete, record payments), income (Day/Month/Year totals)
 - Add bangle stock items with photo, color, size, separate set and box quantities, and description
 - Capture a photo with camera or pick from gallery (`image_picker`), resized on the device
 - Store item images in the app documents directory for persistence
@@ -38,7 +39,7 @@ A local-first Flutter app for managing bangle wholesale stock on-device.
 - `lib/widgets/sync_button.dart` — `SyncButton` that spins/disables while syncing and shows success/error SnackBars.
 - `lib/sync/sync_reload_mixin.dart` — `SyncAndReloadMixin<T>` shared by staff/admin list screens for pull-to-refresh + sync button reuse.
 - Staff photo lazy-loading: `lib/widgets/bangle_image.dart` downloads a remote photo to the local cache when the local file is missing.
-- `lib/db/db_helper.dart` — schema version 10 with `outbox` table; defensive create at DB open for existing installs.
+- `lib/db/db_helper.dart` — schema version 15 with `outbox`, billing, wholesaler and payment tables; defensive create at DB open for existing installs.
 - `lib/services/staff_session.dart` — `StaffSession.verifyAndSave` uses a temporary Supabase client and never touches the main session.
 - Auth maps usernames to `username@sumantraders.app`; admin login tries Supabase then falls back to local.
 
@@ -50,6 +51,11 @@ Run migrations in order in the Supabase SQL Editor:
 
 1. `supabase/migrations/20261207_separate_stock_counts.sql`
 2. `supabase/migrations/20261208_box_composition_inventory.sql`
+3. `supabase/migrations/20261211_shop_profile.sql`
+4. `supabase/migrations/20261211_shop_profile_staff_read.sql`
+5. `supabase/migrations/20261211_wholesalers_bills_payments.sql`
+6. `supabase/migrations/20261212_wholesalers_opening_due.sql`
+7. `supabase/migrations/20261213_wholesalers_expected_pay_date.sql`
 
 ### Checks
 
@@ -98,7 +104,15 @@ lib/
     admin/
       admin_home_screen.dart        # Admin entry point
       admin_inventory_screen.dart   # Type-filtered admin inventory and photo-match UI
+      admin_all_stock_screen.dart   # All stock list with added-by names
+      admin_bill_screen.dart       # Bill form (wholesaler/retailer), line items and total
+      admin_income_screen.dart      # Income by Day/Month/Year with tabbed totals
+      admin_wholesalers_screen.dart # Wholesalers with totals, edit, delete, record payment
       admin_settings_screen.dart    # Change admin username/password and log out
+      bill_history_screen.dart      # Bill history list
+      bill_preview_screen.dart      # Bill receipt preview
+      forgot_password_screen.dart   # Forgot admin password
+      shop_details_screen.dart      # Shop details view
     staff/
       home_screen.dart              # Staff stock list/grid, search, sell and delete
       add_edit_screen.dart           # Add/edit form with type, photo and stock details
@@ -124,6 +138,16 @@ assets/
   fonts/PlayfairDisplay-*.ttf     # serif heading font (to be added)
 test/
   widget_test.dart                  # Sale, over-sale, search/filter and custom-option tests
+  admin_auth_test.dart
+  admin_bill_screen_test.dart
+  bill_pdf_service_test.dart
+  billing_db_upgrade_test.dart
+  billing_repository_test.dart
+  billing_sync_test.dart
+  design_widgets_test.dart
+  stock_db_upgrade_test.dart
+  sync_test.dart                    # Sync engine tests (mock Supabase HTTP server)
+  wholesaler_income_test.dart
 ```
 
 ## Getting Started in Android Studio
@@ -163,6 +187,11 @@ Before syncing, run these migrations in order in the Supabase SQL Editor:
 
 1. `supabase/migrations/20261207_separate_stock_counts.sql`
 2. `supabase/migrations/20261208_box_composition_inventory.sql`
+3. `supabase/migrations/20261211_shop_profile.sql`
+4. `supabase/migrations/20261211_shop_profile_staff_read.sql`
+5. `supabase/migrations/20261211_wholesalers_bills_payments.sql`
+6. `supabase/migrations/20261212_wholesalers_opening_due.sql`
+7. `supabase/migrations/20261213_wholesalers_expected_pay_date.sql`
 
 The box migration preserves existing box counts as unconfigured inventory. Staff must enter the recipe before admins can sell those boxes. It adds shared box recipes/open-box state and the box-sale RPC.
 
@@ -202,9 +231,9 @@ dart run flutter_native_splash:create
 
 ## Notes
 
-- Stock data is stored locally in `bangles.db` via SQLite; app version 14 migrates saved stock and marks existing boxes without a recipe as unconfigured.
+- Stock data is stored locally in `bangles.db` via SQLite; app version 15 migrates saved stock and marks existing boxes without a recipe as unconfigured.
 - Dropdown options were replaced by chips, but the values still come from `lib/constants.dart`.
 - Undo for delete restores the original database row; the image file is never deleted, so the photo returns with it.
 - The low-stock threshold is `kLowStockThreshold` in `lib/constants.dart`.
 - `test/widget_test.dart` now contains real stock/sale tests, not the Flutter template.
-- Sync changes are queued locally in the `outbox` table (`sqflite`) and pushed to Supabase when online; cloud changes are pulled and merged locally. Schema version 10 adds the `outbox` table via `onUpgrade` with a defensive create at DB open for existing installs.
+- Sync changes are queued locally in the `outbox` table (`sqflite`) and pushed to Supabase when online; cloud changes are pulled and merged locally. Schema version 15 adds the `outbox`, billing, wholesaler and payment tables via `onUpgrade` with a defensive create at DB open for existing installs.

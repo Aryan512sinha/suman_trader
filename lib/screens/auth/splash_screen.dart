@@ -3,7 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'login_screen.dart';
-import '../../theme/app_theme.dart';
+import '../../design/st_theme.dart';
+import '../../theme/app_colors.dart';
 import '../../widgets/st_logo.dart';
 
 /// Splash screen: brand gradient, ST emblem, serif title, auto-navigates to Login after ~2s.
@@ -41,7 +42,7 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   Widget build(BuildContext context) {
     return Theme(
-      data: AppTheme.light,
+      data: STTheme.light,
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.light,
         child: Scaffold(

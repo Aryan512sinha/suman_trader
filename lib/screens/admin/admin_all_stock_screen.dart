@@ -3,9 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
 import '../../sync/sync_reload_mixin.dart';
-import '../../widgets/bangle_image.dart';
+import '../../widgets/bangle_card.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/sync_button.dart';
+import 'admin_bill_screen.dart';
 
 class AdminAllStockScreen extends StatefulWidget {
   const AdminAllStockScreen({super.key});
@@ -50,6 +51,17 @@ class _AdminAllStockScreenState extends State<AdminAllStockScreen>
     });
   }
 
+  Future<void> _startBill(Bangle bangle) async {
+    await Navigator.of(context).push<int>(
+      MaterialPageRoute(
+          builder: (_) => AdminBillScreen(
+                initialBangle: bangle,
+                closeOnSave: true,
+              )),
+    );
+    if (mounted) await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -68,19 +80,16 @@ class _AdminAllStockScreenState extends State<AdminAllStockScreen>
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: _items.isEmpty
-              ? [EmptyState(title: 'No stock yet')]
+              ? [const EmptyState(title: 'No stock yet')]
               : _items
                   .map(
-                    (b) => ListTile(
-                      leading: BangleImage(
-                        path: b.imagePath,
-                        remotePath: b.imageRemotePath,
-                        bangleId: b.id,
-                        width: 48,
-                        height: 48),
-                      title: Text('${b.type} · ${b.color} · ${b.size}'),
-                      subtitle: Text('Added by ${_names[b.addedBy] ?? 'staff'}'),
-                      trailing: Text('Sets ${b.sets} · Boxes ${b.boxes}'),
+                    (b) => Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: BangleCard(
+                        bangle: b,
+                        detail: 'Added by ${_names[b.addedBy] ?? 'staff'}',
+                        onSell: () => _startBill(b),
+                      ),
                     ),
                   )
                   .toList(),

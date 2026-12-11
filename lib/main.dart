@@ -1,11 +1,12 @@
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show FlutterError, kDebugMode;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config/supabase_config.dart';
+import 'design/st_theme.dart';
+import 'design/st_tokens.dart';
 import 'screens/auth/splash_screen.dart';
-import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -19,13 +20,16 @@ Future<void> main() async {
   if (url.isNotEmpty && key.isNotEmpty) {
     await Supabase.initialize(url: url, anonKey: key);
   }
+  FlutterError.onError = (details) {
+    if (kDebugMode) debugPrint('${details.exception}\n${details.stack}');
+  };
   ErrorWidget.builder = (details) {
     if (kDebugMode) {
       debugPrint('${details.exception}\n${details.stack}');
     }
     return MaterialApp(
       home: Scaffold(
-        backgroundColor: const Color(0xFFF5F2E8),
+        backgroundColor: STTokens.bg,
         body: SafeArea(
           child: Center(
             child: SingleChildScrollView(
@@ -60,9 +64,8 @@ class BangleApp extends StatelessWidget {
     return MaterialApp(
       title: 'Suman Traders \u00b7 Bangles',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.light,
-      darkTheme: AppTheme.dark,
-      themeMode: ThemeMode.system,
+      theme: STTheme.light,
+      themeMode: ThemeMode.light,
       home: const SplashScreen(),
     );
   }

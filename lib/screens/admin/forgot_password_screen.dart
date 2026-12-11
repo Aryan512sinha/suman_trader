@@ -1,7 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../theme/app_theme.dart';
+import '../../design/st_theme.dart';
+import '../../theme/app_colors.dart';
 import '../../services/admin_auth_service.dart';
 import '../../widgets/auth_text_field.dart';
 import '../../widgets/recovery_code_dialog.dart';
@@ -86,7 +87,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   @override
   Widget build(BuildContext context) {
     return Theme(
-      data: AppTheme.light,
+      data: STTheme.light,
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.light,
         child: Scaffold(

@@ -3,9 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../sync/sync_service.dart';
 
 class SyncButton extends StatefulWidget {
-  const SyncButton({super.key, this.color, this.onDone, this.busy = false});
+  const SyncButton({super.key, this.color, this.onDone, this.onSync, this.busy = false});
 
   final Color? color;
+  final VoidCallback? onSync;
 
   /// Reload the stock list after a sync (same function pull-to-refresh uses).
   final Future<void> Function()? onDone;
@@ -65,7 +66,7 @@ class _SyncButtonState extends State<SyncButton> {
     final iconColor = widget.color ?? Theme.of(context).iconTheme.color ?? Colors.white;
     return IconButton(
       tooltip: 'Sync now',
-      onPressed: effectiveBusy ? null : _run,
+      onPressed: effectiveBusy ? null : widget.onSync ?? _run,
       icon: effectiveBusy
           ? SizedBox(
               width: 20,

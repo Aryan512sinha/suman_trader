@@ -16,18 +16,19 @@ class AdminShell extends StatefulWidget {
 class _AdminShellState extends State<AdminShell> {
   int _index = 0;
 
-  static const _tabs = <Widget>[
-    AdminInventoryScreen(),
-    AdminAllStockScreen(),
-    AdminBillScreen(),
-    AdminWholesalersScreen(),
-    AdminIncomeScreen(),
-  ];
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: IndexedStack(index: _index, children: _tabs),
+      body: IndexedStack(
+        index: _index,
+        children: [
+          const AdminInventoryScreen(),
+          const AdminAllStockScreen(),
+          AdminBillScreen(active: _index == 2),
+          AdminWholesalersScreen(active: _index == 3),
+          AdminIncomeScreen(active: _index == 4),
+        ],
+      ),
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(
           color: Colors.white,

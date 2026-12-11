@@ -19,7 +19,8 @@ mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         content: Text(msg),
-        backgroundColor: error ? const Color(0xFFB3261E) : const Color(0xFF0F4D3A),
+        backgroundColor:
+            error ? const Color(0xFFB3261E) : const Color(0xFF0F4D3A),
         duration: const Duration(seconds: 5),
       ));
   }
@@ -28,10 +29,14 @@ mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
   /// screen's data from the local DB. Shows a SnackBar on success or failure.
   /// Overlapping syncs are blocked by [SyncService.instance.sync] itself
   /// (it returns a busy result if a sync is already running).
-  Future<void> syncAndReload(Future<void> Function() reload) async {
+  Future<void> syncAndReload(
+    Future<void> Function() reload, {
+    bool waitForCurrent = false,
+  }) async {
     setState(() => _syncing = true);
     try {
-      final result = await SyncService.instance.sync();
+      final result =
+          await SyncService.instance.sync(waitForCurrent: waitForCurrent);
       if (result.isOk) {
         snack('Sync complete');
       } else {

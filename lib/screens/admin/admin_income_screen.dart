@@ -1,11 +1,17 @@
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../db/db_helper.dart';
+import '../../design/st_tokens.dart';
+import '../../design/st_widgets.dart';
+import '../../services/bill_pdf_service.dart';
+import '../../services/billing_calculations.dart';
 import '../../sync/sync_reload_mixin.dart';
-import '../../widgets/sync_button.dart';
 
 class AdminIncomeScreen extends StatefulWidget {
-  const AdminIncomeScreen({super.key});
+  const AdminIncomeScreen({super.key, this.active = true});
+
+  final bool active;
 
   @override
   State<AdminIncomeScreen> createState() => _AdminIncomeScreenState();
@@ -13,28 +19,40 @@ class AdminIncomeScreen extends StatefulWidget {
 
 class _AdminIncomeScreenState extends State<AdminIncomeScreen>
     with SyncAndReloadMixin<AdminIncomeScreen> {
-  List<Map<String, dynamic>> _items = [];
+  static const _tabs = ['Day', 'Month', 'Year'];
+  int _tabIndex = 0;
+
+  DateTime _selectedDay = kolkataDate(DateTime.now());
+  DateTime _selectedMonth = kolkataDate(DateTime.now());
+  DateTime _selectedYear = kolkataDate(DateTime.now());
+
+  List<Map<String, Object?>> _payments = [];
+  double _outstandingDue = 0;
   bool _loading = true;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    if (widget.active) _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant AdminIncomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) _load();
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() => _loading = true);
     try {
-      final db = await DbHelper.instance.db;
-      final rows = await db.query(
-        'local_bills',
-        orderBy: 'created_at DESC, id DESC',
-      );
+      final payments = await DbHelper.instance.getIncomePayments();
+      final outstandingDue =
+          await DbHelper.instance.getOutstandingWholesalerDue();
       if (!mounted) return;
-      setState(() {
-        _items = rows;
-        _loading = false;
-      });
+      _payments = payments;
+      _outstandingDue = outstandingDue;
+      setState(() => _loading = false);
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -42,35 +60,228 @@ class _AdminIncomeScreenState extends State<AdminIncomeScreen>
     }
   }
 
+  String _formatMoney(double value) => formatIndianMoney(value);
+
+  String _formatDateLabel(DateTime d) => DateFormat('dd MMM yyyy').format(d);
+
+  String _formatMonthLabel(DateTime d) => DateFormat('MMMM yyyy').format(d);
+
+  String _formatYearLabel(DateTime d) => d.year.toString();
+
+  DateTime get _selectedDate => switch (_tabIndex) {
+        0 => _selectedDay,
+        1 => _selectedMonth,
+        _ => _selectedYear,
+      };
+
+  IncomePeriod get _period => switch (_tabIndex) {
+        0 => IncomePeriod.day,
+        1 => IncomePeriod.month,
+        _ => IncomePeriod.year,
+      };
+
+  Future<void> _pickDate({required bool isMonth, required bool isYear}) async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: isYear
+          ? _selectedYear
+          : isMonth
+              ? _selectedMonth
+              : _selectedDay,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2030),
+    );
+    if (!mounted || picked == null) return;
+    setState(() {
+      if (isYear) {
+        _selectedYear = DateTime(picked.year);
+      } else if (isMonth) {
+        _selectedMonth = DateTime(picked.year, picked.month);
+      } else {
+        _selectedDay = picked;
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Center(child: CircularProgressIndicator());
-    }
+    final totals = calculateIncomeTotals(
+      payments: _payments,
+      selected: _selectedDate,
+      period: _period,
+    );
+    final total = totals.total;
+    final online = totals.online;
+    final cash = totals.cash;
+    final label = switch (_tabIndex) {
+      0 => _formatDateLabel(_selectedDay),
+      1 => _formatMonthLabel(_selectedMonth),
+      _ => _formatYearLabel(_selectedYear),
+    };
+
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Income'),
-        actions: [
-          SyncButton(onDone: _load, busy: syncing),
-        ],
-      ),
+      backgroundColor: STTokens.bg,
       body: RefreshIndicator(
         onRefresh: () => syncAndReload(_load),
-        child: ListView(
+        color: STTokens.primary,
+        backgroundColor: STTokens.surface,
+        child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(16),
-          children: _items.isEmpty
-              ? const [Center(child: Text('No income records yet'))]
-              : _items
-                  .map(
-                    (b) => ListTile(
-                      title: Text('Bill #${b['id']}'),
-                      subtitle: Text(
-                          '${b['customerType'] ?? ''} · ${b['createdAt'] ?? ''}'),
-                      trailing: Text('₹ ${b['total'] ?? '0'}'),
+          slivers: [
+            SliverToBoxAdapter(
+              child: STHeader(
+                eyebrow: 'Admin',
+                title: 'Income',
+                actions: [
+                  STHeaderAction(
+                    icon: syncing ? Icons.sync : Icons.sync_rounded,
+                    tooltip: syncing ? 'Syncing' : 'Sync now',
+                    onPressed: syncing ? () {} : () => syncAndReload(_load),
+                  ),
+                ],
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(
+                STTokens.space16,
+                STTokens.space16,
+                STTokens.space16,
+                STTokens.space24,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    STSegmented(
+                      options: _tabs,
+                      index: _tabIndex,
+                      onChanged: (i) => setState(() => _tabIndex = i),
                     ),
-                  )
-                  .toList(),
+                    const SizedBox(height: STTokens.space16),
+                    Row(
+                      mainAxisSize: MainAxisSize.max,
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => _pickDate(
+                              isMonth: _tabIndex == 1,
+                              isYear: _tabIndex == 2,
+                            ),
+                            icon: const Icon(Icons.event),
+                            label: Text(
+                              'Select date · $label',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(
+                                  STTokens.textButtonHeight),
+                              shape: RoundedRectangleBorder(
+                                borderRadius:
+                                    BorderRadius.circular(STTokens.radiusMd),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: STTokens.space12),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => _pickDate(
+                              isMonth: _tabIndex == 1,
+                              isYear: _tabIndex == 2,
+                            ),
+                            icon: const Icon(Icons.calendar_month),
+                            label: const Text('Calendar'),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(
+                                  STTokens.textButtonHeight),
+                              shape: RoundedRectangleBorder(
+                                borderRadius:
+                                    BorderRadius.circular(STTokens.radiusMd),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: STTokens.space20),
+                    if (_loading)
+                      const STLoading()
+                    else if (total <= 0)
+                      const STEmptyState(
+                        icon: Icons.attach_money_outlined,
+                        title: 'No income for this period',
+                        subtitle:
+                            'Recorded bill and payment amounts will appear here.',
+                      )
+                    else
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          STCard(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Total income',
+                                  style: TextStyle(
+                                    color: STTokens.inkSoft,
+                                    fontSize: STTokens.stockSubtitleSize,
+                                  ),
+                                ),
+                                const SizedBox(height: STTokens.space8),
+                                Text(
+                                  _formatMoney(total),
+                                  style: const TextStyle(
+                                    color: STTokens.ink,
+                                    fontFamily: STTokens.headingFont,
+                                    fontSize: STTokens.headerTitleSize,
+                                    fontWeight: STTokens.boldWeight,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: STTokens.space12),
+                          Row(
+                            mainAxisSize: MainAxisSize.max,
+                            children: [
+                              Expanded(
+                                child: STStat(
+                                  icon: Icons.payment,
+                                  value: _formatMoney(online),
+                                  label: 'Online',
+                                ),
+                              ),
+                              const SizedBox(width: STTokens.space12),
+                              Expanded(
+                                child: STStat(
+                                  icon: Icons.money,
+                                  value: _formatMoney(cash),
+                                  label: 'Cash',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    if (!_loading) ...[
+                      const SizedBox(height: STTokens.space12),
+                      STStat(
+                        icon: Icons.receipt_long_outlined,
+                        value: _outstandingDue == 0
+                            ? 'No due'
+                            : _formatMoney(_outstandingDue),
+                        label: 'Outstanding due',
+                        tone: _outstandingDue > 0
+                            ? STStatTone.warning
+                            : STStatTone.neutral,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

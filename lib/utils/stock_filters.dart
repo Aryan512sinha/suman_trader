@@ -1,14 +1,20 @@
+import '../constants.dart';
 import '../models/bangle.dart';
+
+typedef StockPhotoMatch = ({Bangle bangle, double score});
 
 /// Search covers the fields a shopkeeper actually types: note, colour, size and unit.
 List<Bangle> filterBangles(
   List<Bangle> items, {
-  required String search,
-  required String color,
-  required String size,
+  String search = '',
+  String color = 'All',
+  String size = 'All',
+  String type = kAllTypes,
+  List<StockPhotoMatch>? rankedMatches,
 }) {
   final term = search.trim().toLowerCase();
-  return items.where((b) {
+  final visible = items.where((b) {
+    final matchesType = type == kAllTypes || b.type == type;
     final matchesColor = color == 'All' || b.color == color;
     final matchesSize = size == 'All' || b.size == size;
     final matchesSearch = term.isEmpty ||
@@ -16,6 +22,15 @@ List<Bangle> filterBangles(
         b.color.toLowerCase().contains(term) ||
         b.size.toLowerCase().contains(term) ||
         b.unit.toLowerCase().contains(term);
-    return matchesColor && matchesSize && matchesSearch;
+    return matchesType && matchesColor && matchesSize && matchesSearch;
   }).toList();
+  if (rankedMatches != null) {
+    final current = {for (final item in visible) item.id: item};
+    return [
+      for (final match in rankedMatches)
+        if (current[match.bangle.id] case final item?)
+          item.copyWith(imagePath: match.bangle.imagePath),
+    ];
+  }
+  return visible;
 }

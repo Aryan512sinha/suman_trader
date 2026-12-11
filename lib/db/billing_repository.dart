@@ -6,6 +6,22 @@ import 'db_helper.dart';
 import '../models/shop_profile.dart';
 
 class BillingRepository {
+  static const _receivedAmount = '''
+    COALESCE((SELECT SUM(p.amount) FROM payments p
+      WHERE p.bill_id = b.id AND p.deleted_at IS NULL), 0) AS received_amount
+  ''';
+
+  Map<String, Object?> _withBalance(Map<String, Object?> row) {
+    final received = (row['received_amount'] as num).toDouble();
+    final total = (row['total'] as num).toDouble();
+    return {
+      ...row,
+      'paid_amount': received,
+      'due_amount':
+          ((total - received) * 100).round().clamp(0, double.infinity) / 100,
+    };
+  }
+
   bool _shopProfileTableReady = false;
 
   Future<void> _ensureShopProfileTable() async {
@@ -153,15 +169,15 @@ class BillingRepository {
     await _ensureShopProfileTable();
     final rows = await (await DbHelper.instance.db).rawQuery(
       '''
-      SELECT b.*, c.firm_name, c.gst_no, c.phone, c.address
+      SELECT b.*, c.firm_name, c.gst_no, c.phone, c.address, $_receivedAmount
       FROM local_bills b
       LEFT JOIN bill_customers c ON c.id = b.customer_id
-      WHERE b.id = ?
+      WHERE b.id = ? AND b.deleted_at IS NULL
       ''',
       [billId],
     );
     if (rows.isEmpty) return null;
-    return rows.single;
+    return _withBalance(rows.single);
   }
 
   Future<List<Map<String, Object?>>> getBillItems(int billId) async {
@@ -171,7 +187,7 @@ class BillingRepository {
       SELECT i.*, g.type, g.imagePath AS image_path
       FROM local_bill_items i
       LEFT JOIN bangles g ON g.id = i.bangle_id
-      WHERE i.bill_id = ?
+      WHERE i.bill_id = ? AND i.deleted_at IS NULL
       ORDER BY i.id
       ''',
       [billId],
@@ -180,15 +196,17 @@ class BillingRepository {
 
   Future<List<Map<String, Object?>>> getRecentBills({int limit = 50}) async {
     await _ensureShopProfileTable();
-    return (await DbHelper.instance.db).rawQuery(
+    final rows = await (await DbHelper.instance.db).rawQuery(
       '''
-      SELECT b.*
+      SELECT b.*, $_receivedAmount
       FROM local_bills b
+      WHERE b.deleted_at IS NULL
       ORDER BY b.created_at DESC
       LIMIT ?
       ''',
       [limit],
     );
+    return rows.map(_withBalance).toList();
   }
 
   String? _optionalText(String? value) {

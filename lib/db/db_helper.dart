@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 import '../constants.dart';
 import '../models/bangle.dart';
 import '../models/box_inventory.dart';
+import '../services/billing_calculations.dart';
 
 class DbHelper {
   DbHelper._();
@@ -18,7 +19,7 @@ class DbHelper {
   Future<Database> get db async {
     _db ??= await openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 10,
+      version: 19,
       onCreate: (d, v) async {
         await d.execute('''
           CREATE TABLE bangles(
@@ -41,6 +42,9 @@ class DbHelper {
         await _createBillingTables(d);
         await _createBoxInventoryTables(d);
         await _createBoxSaleOutbox(d);
+        await _createWholesalersAndPaymentsTables(d);
+        await _upgradeBillingSchema(d);
+        await _upgradeBillingSync(d);
       },
       onUpgrade: (d, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createAdminTable(d);
@@ -82,55 +86,88 @@ class DbHelper {
         }
         if (oldVersion < 10) await _createBillingTables(d);
         if (oldVersion < 11) {
-          await d.execute(
-              'ALTER TABLE bangles ADD COLUMN sets INTEGER NOT NULL DEFAULT 0');
-          await d.execute(
-              'ALTER TABLE bangles ADD COLUMN boxes INTEGER NOT NULL DEFAULT 0');
-          await d.execute('''
-            UPDATE bangles
-            SET sets = CASE WHEN lower(unit) = 'set' THEN COALESCE(quantity, 0) ELSE 0 END,
-                boxes = CASE WHEN lower(unit) IN ('packet', 'box') THEN COALESCE(quantity, 0) ELSE 0 END
-          ''');
-          await d.execute(
-              'ALTER TABLE outbox ADD COLUMN delta_sets INTEGER NOT NULL DEFAULT 0');
-          await d.execute(
-              'ALTER TABLE outbox ADD COLUMN delta_boxes INTEGER NOT NULL DEFAULT 0');
-          await d.execute('''
-            UPDATE outbox
-            SET delta_sets = CASE WHEN (
-              SELECT lower(unit) FROM bangles WHERE bangles.remote_id = outbox.remote_id
-            ) = 'set' THEN delta ELSE 0 END,
-                delta_boxes = CASE WHEN (
-              SELECT lower(unit) FROM bangles WHERE bangles.remote_id = outbox.remote_id
-            ) IN ('packet', 'box') THEN delta ELSE 0 END
-          ''');
-          if (oldVersion == 10) {
-            await d.execute(
-                'ALTER TABLE local_bill_items ADD COLUMN sets INTEGER NOT NULL DEFAULT 0');
-            await d.execute(
-                'ALTER TABLE local_bill_items ADD COLUMN boxes INTEGER NOT NULL DEFAULT 0');
-            await d.execute('''
-              UPDATE local_bill_items
-              SET sets = CASE WHEN lower(unit) = 'set' THEN quantity ELSE 0 END,
-                  boxes = CASE WHEN lower(unit) IN ('packet', 'box') THEN quantity ELSE 0 END
-            ''');
-          }
+          await _addColumnIfMissing(
+            d,
+            'bangles',
+            'sets',
+            'INTEGER NOT NULL DEFAULT 0',
+            backfill:
+                "CASE WHEN lower(unit) = 'set' THEN COALESCE(quantity, 0) ELSE 0 END",
+          );
+          await _addColumnIfMissing(
+            d,
+            'bangles',
+            'boxes',
+            'INTEGER NOT NULL DEFAULT 0',
+            backfill:
+                "CASE WHEN lower(unit) IN ('packet', 'box') THEN COALESCE(quantity, 0) ELSE 0 END",
+          );
+          const outboxUnit =
+              '(SELECT lower(unit) FROM bangles WHERE bangles.remote_id = outbox.remote_id)';
+          await _addColumnIfMissing(
+            d,
+            'outbox',
+            'delta_sets',
+            'INTEGER NOT NULL DEFAULT 0',
+            backfill: "CASE WHEN $outboxUnit = 'set' THEN delta ELSE 0 END",
+          );
+          await _addColumnIfMissing(
+            d,
+            'outbox',
+            'delta_boxes',
+            'INTEGER NOT NULL DEFAULT 0',
+            backfill:
+                "CASE WHEN $outboxUnit IN ('packet', 'box') THEN delta ELSE 0 END",
+          );
+          await _addColumnIfMissing(
+            d,
+            'local_bill_items',
+            'sets',
+            'INTEGER NOT NULL DEFAULT 0',
+            backfill: "CASE WHEN lower(unit) = 'set' THEN quantity ELSE 0 END",
+          );
+          await _addColumnIfMissing(
+            d,
+            'local_bill_items',
+            'boxes',
+            'INTEGER NOT NULL DEFAULT 0',
+            backfill:
+                "CASE WHEN lower(unit) IN ('packet', 'box') THEN quantity ELSE 0 END",
+          );
         }
         if (oldVersion < 12) {
-          await d.execute(
-              'ALTER TABLE local_bills ADD COLUMN subtotal REAL NOT NULL DEFAULT 0');
-          await d.execute(
-              'ALTER TABLE local_bills ADD COLUMN discount_percent REAL NOT NULL DEFAULT 0');
-          await d.execute(
-              'ALTER TABLE local_bills ADD COLUMN discount_amount REAL NOT NULL DEFAULT 0');
-          await d.execute(
-              'ALTER TABLE local_bills ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0');
-          await d.execute(
-              'ALTER TABLE local_bills ADD COLUMN due_amount REAL NOT NULL DEFAULT 0');
-          await d.execute('''
-            UPDATE local_bills
-            SET subtotal = total, due_amount = total
-          ''');
+          await _addColumnIfMissing(
+            d,
+            'local_bills',
+            'subtotal',
+            'REAL NOT NULL DEFAULT 0',
+            backfill: 'total',
+          );
+          await _addColumnIfMissing(
+            d,
+            'local_bills',
+            'discount_percent',
+            'REAL NOT NULL DEFAULT 0',
+          );
+          await _addColumnIfMissing(
+            d,
+            'local_bills',
+            'discount_amount',
+            'REAL NOT NULL DEFAULT 0',
+          );
+          await _addColumnIfMissing(
+            d,
+            'local_bills',
+            'paid_amount',
+            'REAL NOT NULL DEFAULT 0',
+          );
+          await _addColumnIfMissing(
+            d,
+            'local_bills',
+            'due_amount',
+            'REAL NOT NULL DEFAULT 0',
+            backfill: 'total',
+          );
         }
         if (oldVersion < 13) {
           await _createBoxInventoryTables(d);
@@ -146,11 +183,23 @@ class DbHelper {
           ''');
         }
         if (oldVersion < 14) await _createBoxSaleOutbox(d);
+        if (oldVersion < 16) await _upgradeBillingSchema(d);
+        if (oldVersion < 17) {
+          await _addColumnIfMissing(
+            d,
+            'payments',
+            'is_backfilled',
+            'INTEGER NOT NULL DEFAULT 0',
+          );
+          await backfillBillReceipts(d);
+        }
+        if (oldVersion < 18) await _upgradeBillingSync(d);
+        if (oldVersion < 19) await _ensureOpeningDue(d);
       },
     );
-     await _db!.execute(
-         '''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
-     return _db!;
+    await _db!.execute(
+        '''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
+    return _db!;
   }
 
   static double _roundCurrency(double value) => (value * 100).round() / 100;
@@ -175,26 +224,35 @@ class DbHelper {
         gst_no TEXT,
         phone TEXT,
         address TEXT,
+        wholesaler_id INTEGER,
         created_at INTEGER NOT NULL,
         UNIQUE(customer_type, name)
       )''');
     await d.execute('''
       CREATE TABLE IF NOT EXISTS local_bills(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        remote_id TEXT UNIQUE,
         customer_id INTEGER NOT NULL,
         customer_type TEXT NOT NULL,
         customer_name TEXT NOT NULL,
+        wholesaler_id INTEGER,
         total REAL NOT NULL,
         subtotal REAL NOT NULL DEFAULT 0,
         discount_percent REAL NOT NULL DEFAULT 0,
         discount_amount REAL NOT NULL DEFAULT 0,
         paid_amount REAL NOT NULL DEFAULT 0,
         due_amount REAL NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL
+        payment_mode TEXT,
+        will_pay_on INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER,
+        is_dirty INTEGER DEFAULT 1,
+        deleted_at INTEGER
       )''');
     await d.execute('''
       CREATE TABLE IF NOT EXISTS local_bill_items(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        remote_id TEXT UNIQUE,
         bill_id INTEGER NOT NULL,
         bangle_id INTEGER NOT NULL,
         description TEXT NOT NULL,
@@ -205,8 +263,334 @@ class DbHelper {
         boxes INTEGER NOT NULL,
         quantity INTEGER NOT NULL,
         unit_price REAL NOT NULL,
-        line_total REAL NOT NULL
+        line_total REAL NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER,
+        is_dirty INTEGER DEFAULT 1,
+        deleted_at INTEGER
       )''');
+  }
+
+  static Future<void> _createWholesalersAndPaymentsTables(
+      DatabaseExecutor d) async {
+    await d.execute('''
+      CREATE TABLE IF NOT EXISTS wholesalers(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        remote_id TEXT UNIQUE,
+        name TEXT NOT NULL,
+        firm_name TEXT,
+        gst_no TEXT,
+        phone TEXT,
+        address TEXT,
+        expected_pay_date INTEGER,
+        opening_due REAL NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER,
+        is_dirty INTEGER DEFAULT 1,
+        deleted_at INTEGER
+      )''');
+    await d.execute('''
+      CREATE TABLE IF NOT EXISTS payments(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        remote_id TEXT UNIQUE,
+        wholesaler_id INTEGER NOT NULL,
+        bill_id INTEGER,
+        amount REAL NOT NULL,
+        mode TEXT NOT NULL CHECK(mode IN ('cash', 'online')),
+        is_backfilled INTEGER NOT NULL DEFAULT 0,
+        paid_on INTEGER NOT NULL,
+        note TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER,
+        is_dirty INTEGER DEFAULT 1,
+        deleted_at INTEGER
+      )''');
+  }
+
+  static Future<void> _upgradeBillingSchema(DatabaseExecutor d) async {
+    await _createBillingTables(d);
+    await _createWholesalersAndPaymentsTables(d);
+    await _ensureOpeningDue(d);
+
+    await _addColumnIfMissing(d, 'bill_customers', 'wholesaler_id', 'INTEGER');
+    await _addColumnIfMissing(d, 'local_bills', 'remote_id', 'TEXT');
+    await _addColumnIfMissing(d, 'local_bills', 'wholesaler_id', 'INTEGER');
+    await _addColumnIfMissing(d, 'local_bills', 'updated_at', 'INTEGER');
+    await _addColumnIfMissing(
+      d,
+      'local_bills',
+      'is_dirty',
+      'INTEGER NOT NULL DEFAULT 1',
+    );
+    await _addColumnIfMissing(d, 'local_bills', 'deleted_at', 'INTEGER');
+    await _addColumnIfMissing(d, 'local_bills', 'payment_mode', 'TEXT');
+    await _addColumnIfMissing(d, 'local_bills', 'will_pay_on', 'INTEGER');
+    await _addColumnIfMissing(d, 'local_bill_items', 'remote_id', 'TEXT');
+    await _addColumnIfMissing(d, 'local_bill_items', 'created_at', 'INTEGER');
+    await _addColumnIfMissing(d, 'local_bill_items', 'updated_at', 'INTEGER');
+    await _addColumnIfMissing(
+      d,
+      'local_bill_items',
+      'is_dirty',
+      'INTEGER NOT NULL DEFAULT 1',
+    );
+    await _addColumnIfMissing(d, 'local_bill_items', 'deleted_at', 'INTEGER');
+
+    await _addColumnIfMissing(d, 'wholesalers', 'remote_id', 'TEXT');
+    await _addColumnIfMissing(d, 'wholesalers', 'firm_name', 'TEXT');
+    await _addColumnIfMissing(d, 'wholesalers', 'gst_no', 'TEXT');
+    await _addColumnIfMissing(d, 'wholesalers', 'phone', 'TEXT');
+    await _addColumnIfMissing(d, 'wholesalers', 'address', 'TEXT');
+    await _addColumnIfMissing(d, 'wholesalers', 'expected_pay_date', 'INTEGER');
+    await _addColumnIfMissing(
+      d,
+      'wholesalers',
+      'created_at',
+      'INTEGER NOT NULL DEFAULT 0',
+    );
+    await _addColumnIfMissing(d, 'wholesalers', 'updated_at', 'INTEGER');
+    await _addColumnIfMissing(
+      d,
+      'wholesalers',
+      'is_dirty',
+      'INTEGER NOT NULL DEFAULT 1',
+    );
+    await _addColumnIfMissing(d, 'wholesalers', 'deleted_at', 'INTEGER');
+
+    await _addColumnIfMissing(d, 'payments', 'remote_id', 'TEXT');
+    await _addColumnIfMissing(d, 'payments', 'wholesaler_id', 'INTEGER');
+    await _addColumnIfMissing(d, 'payments', 'bill_id', 'INTEGER');
+    await _addColumnIfMissing(
+      d,
+      'payments',
+      'amount',
+      'REAL NOT NULL DEFAULT 0',
+    );
+    await _addColumnIfMissing(
+      d,
+      'payments',
+      'mode',
+      "TEXT NOT NULL DEFAULT 'cash'",
+    );
+    await _addColumnIfMissing(
+      d,
+      'payments',
+      'paid_on',
+      'INTEGER NOT NULL DEFAULT 0',
+    );
+    await _addColumnIfMissing(d, 'payments', 'note', 'TEXT');
+    await _addColumnIfMissing(
+      d,
+      'payments',
+      'created_at',
+      'INTEGER NOT NULL DEFAULT 0',
+    );
+    await _addColumnIfMissing(d, 'payments', 'updated_at', 'INTEGER');
+    await _addColumnIfMissing(
+      d,
+      'payments',
+      'is_dirty',
+      'INTEGER NOT NULL DEFAULT 1',
+    );
+    await _addColumnIfMissing(d, 'payments', 'deleted_at', 'INTEGER');
+
+    await d.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_local_bills_remote_id ON local_bills(remote_id)',
+    );
+    await d.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_local_bill_items_remote_id ON local_bill_items(remote_id)',
+    );
+    await d.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_wholesalers_remote_id ON wholesalers(remote_id)',
+    );
+    await d.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_remote_id ON payments(remote_id)',
+    );
+
+    await d.execute('''
+      INSERT INTO wholesalers(
+        name, firm_name, gst_no, phone, address,
+        created_at, updated_at, is_dirty, deleted_at
+      )
+      SELECT c.name, c.firm_name, c.gst_no, c.phone, c.address,
+             c.created_at, c.created_at, 1, NULL
+      FROM bill_customers c
+      WHERE c.customer_type = 'wholesaler'
+        AND NOT EXISTS (
+          SELECT 1 FROM wholesalers w
+          WHERE w.name = c.name COLLATE NOCASE
+        )
+    ''');
+    await d.execute('''
+      UPDATE bill_customers
+      SET wholesaler_id = (
+        SELECT w.id FROM wholesalers w
+        WHERE w.name = bill_customers.name COLLATE NOCASE
+        ORDER BY w.id LIMIT 1
+      )
+      WHERE customer_type = 'wholesaler' AND wholesaler_id IS NULL
+    ''');
+    await d.execute('''
+      UPDATE local_bills
+      SET wholesaler_id = (
+        SELECT c.wholesaler_id FROM bill_customers c
+        WHERE c.id = local_bills.customer_id
+      )
+      WHERE customer_type = 'wholesaler' AND wholesaler_id IS NULL
+    ''');
+    await d.execute('''
+      UPDATE local_bills
+      SET updated_at = COALESCE(updated_at, created_at),
+          is_dirty = CASE WHEN remote_id IS NULL THEN 1 ELSE is_dirty END
+      WHERE updated_at IS NULL OR (remote_id IS NULL AND is_dirty = 0)
+    ''');
+    await d.execute('''
+      UPDATE local_bill_items
+      SET created_at = COALESCE(created_at, 0),
+          updated_at = COALESCE(updated_at, created_at),
+          is_dirty = CASE WHEN remote_id IS NULL THEN 1 ELSE is_dirty END
+      WHERE created_at IS NULL OR updated_at IS NULL
+         OR (remote_id IS NULL AND is_dirty = 0)
+    ''');
+  }
+
+  static Future<void> _ensureOpeningDue(DatabaseExecutor d) =>
+      _addColumnIfMissing(
+          d, 'wholesalers', 'opening_due', 'REAL NOT NULL DEFAULT 0');
+
+  static Future<void> _upgradeBillingSync(DatabaseExecutor d) async {
+    for (final table in [
+      'wholesalers',
+      'local_bills',
+      'local_bill_items',
+      'payments'
+    ]) {
+      await _addColumnIfMissing(d, table, 'remote_id', 'TEXT');
+      await _addColumnIfMissing(d, table, 'updated_at', 'INTEGER');
+      await _addColumnIfMissing(
+          d, table, 'is_dirty', 'INTEGER NOT NULL DEFAULT 1');
+      await _addColumnIfMissing(d, table, 'deleted_at', 'INTEGER');
+      await _addColumnIfMissing(
+          d, table, 'is_deleted', 'INTEGER NOT NULL DEFAULT 0');
+      await d.execute('''
+        UPDATE "$table" SET is_deleted = 1,
+          deleted_at = COALESCE(deleted_at, updated_at, created_at, 0)
+        WHERE deleted_at IS NOT NULL OR is_deleted = 1
+      ''');
+      final unsynced = await d.query(table,
+          columns: ['id'], where: "remote_id IS NULL OR remote_id = ''");
+      for (final row in unsynced) {
+        await d.rawUpdate(
+          'UPDATE "$table" SET remote_id = ?, is_dirty = 1, '
+          'updated_at = COALESCE(updated_at, created_at, 0) WHERE id = ?',
+          [_uuid(), row['id']],
+        );
+      }
+    }
+  }
+
+  // A bill and its upfront receipt share a cloud ID across their separate
+  // tables so two devices upgrading the same bill can upsert one receipt.
+  static Future<void> backfillBillReceipts(
+    DatabaseExecutor d, {
+    int? billId,
+  }) async {
+    final bills = await d.rawQuery('''
+      SELECT b.id, b.remote_id, b.wholesaler_id, b.paid_amount,
+             b.payment_mode, b.created_at
+      FROM local_bills b
+      WHERE b.deleted_at IS NULL AND b.paid_amount > 0
+        AND b.wholesaler_id IS NOT NULL
+        AND (? IS NULL OR b.id = ?)
+        AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.bill_id = b.id)
+    ''', [billId, billId]);
+    for (final bill in bills) {
+      final remoteId = bill['remote_id'] as String? ?? _uuid();
+      if (bill['remote_id'] == null) {
+        await d.update(
+          'local_bills',
+          {'remote_id': remoteId, 'is_dirty': 1},
+          where: 'id = ?',
+          whereArgs: [bill['id']],
+        );
+      }
+      await d.insert('payments', {
+        'remote_id': remoteId,
+        'bill_id': bill['id'],
+        'wholesaler_id': bill['wholesaler_id'],
+        'amount': bill['paid_amount'],
+        'mode':
+            bill['payment_mode'] == 'online' ? 'online' : defaultPaymentMode,
+        'paid_on': bill['created_at'],
+        'created_at': bill['created_at'],
+        'updated_at': bill['created_at'],
+        'is_backfilled': billId == null ? 1 : 0,
+        'is_dirty': 1,
+      });
+    }
+  }
+
+  Future<List<Map<String, Object?>>> getIncomePayments() async =>
+      (await db).rawQuery('''
+        SELECT p.* FROM payments p
+        LEFT JOIN local_bills b ON b.id = p.bill_id
+        WHERE p.deleted_at IS NULL
+          AND (p.bill_id IS NULL OR (b.id IS NOT NULL AND b.deleted_at IS NULL))
+      ''');
+
+  Future<Map<int, WholesalerTotals>> getWholesalerTotals(
+    Iterable<Map<String, Object?>> wholesalers,
+  ) async {
+    final d = await db;
+    final totals = <int, WholesalerTotals>{};
+    for (final wholesaler in wholesalers) {
+      final id = wholesaler['id'] as int;
+      final bills = await d.query('local_bills',
+          where: 'wholesaler_id = ? AND deleted_at IS NULL', whereArgs: [id]);
+      final payments = await d.query('payments',
+          where: 'wholesaler_id = ? AND deleted_at IS NULL', whereArgs: [id]);
+      totals[id] = calculateWholesalerTotals(
+        openingDue: (wholesaler['opening_due'] as num?)?.toDouble() ?? 0,
+        bills: bills,
+        payments: payments,
+      );
+    }
+    return totals;
+  }
+
+  Future<double> getOutstandingWholesalerDue() async {
+    final wholesalers = await (await db).query('wholesalers',
+        columns: ['id', 'opening_due'], where: 'deleted_at IS NULL');
+    final totals = await getWholesalerTotals(wholesalers);
+    return totals.values.fold<double>(0, (sum, total) => sum + total.due);
+  }
+
+  Future<List<Map<String, Object?>>> getOutstandingWholesalerBills(
+          int id) async =>
+      (await db).rawQuery('''
+        SELECT b.id, b.created_at, ROUND(b.total - COALESCE((
+          SELECT SUM(p.amount) FROM payments p
+          WHERE p.bill_id = b.id AND p.deleted_at IS NULL
+        ), 0), 2) AS remaining_due
+        FROM local_bills b
+        WHERE b.wholesaler_id = ? AND b.deleted_at IS NULL
+        GROUP BY b.id HAVING remaining_due > 0
+        ORDER BY b.created_at
+      ''', [id]);
+
+  static Future<void> _addColumnIfMissing(
+    DatabaseExecutor d,
+    String table,
+    String column,
+    String definition, {
+    String? backfill,
+  }) async {
+    final columns = await d.rawQuery('PRAGMA table_info("$table")');
+    if (columns.any((entry) => entry['name'] == column)) return;
+    await d.execute('ALTER TABLE "$table" ADD COLUMN "$column" $definition');
+    if (backfill != null) {
+      await d.execute('UPDATE "$table" SET "$column" = $backfill');
+    }
   }
 
   static Future<void> _createBoxInventoryTables(DatabaseExecutor d) async {
@@ -574,6 +958,15 @@ class DbHelper {
     if (customerType != 'wholesaler' && customerType != 'retail') {
       throw ArgumentError.value(customerType, 'customerType');
     }
+    if (customerType == 'wholesaler') {
+      return (await db).rawQuery('''
+        SELECT c.*
+        FROM bill_customers c
+        JOIN wholesalers w ON w.id = c.wholesaler_id
+        WHERE c.customer_type = ? AND w.deleted_at IS NULL
+        ORDER BY c.name COLLATE NOCASE
+      ''', [customerType]);
+    }
     return (await db).query(
       'bill_customers',
       where: 'customer_type = ?',
@@ -596,30 +989,230 @@ class DbHelper {
       throw ArgumentError('A valid customer type and name are required.');
     }
     final d = await db;
-    await d.insert(
-      'bill_customers',
-      {
-        'customer_type': customerType,
+    return d.transaction((txn) async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await txn.insert(
+        'bill_customers',
+        {
+          'customer_type': customerType,
+          'name': trimmedName,
+          'firm_name': _trimOrNull(firmName),
+          'gst_no': _trimOrNull(gstNo),
+          'phone': _trimOrNull(phone),
+          'address': _trimOrNull(address),
+          'created_at': now,
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+      final rows = await txn.query(
+        'bill_customers',
+        where: 'customer_type = ? AND name = ? COLLATE NOCASE',
+        whereArgs: [customerType, trimmedName],
+        limit: 1,
+      );
+      if (rows.isEmpty) {
+        throw StateError('Could not save customer "$trimmedName".');
+      }
+      if (customerType == 'wholesaler') {
+        await _ensureWholesalerForCustomer(txn, rows.single);
+      }
+      return rows.single['id'] as int;
+    });
+  }
+
+  Future<int> saveWholesaler({
+    int? id,
+    required String name,
+    String? firmName,
+    String? gstNo,
+    String? phone,
+    String? address,
+    int? expectedPayDate,
+    double? openingDue,
+  }) async {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw ArgumentError('A wholesaler name is required.');
+    }
+    if (openingDue != null && !isValidOpeningDue(openingDue)) {
+      throw ArgumentError.value(openingDue, 'openingDue');
+    }
+    final d = await db;
+    return d.transaction((txn) async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final values = <String, Object?>{
         'name': trimmedName,
         'firm_name': _trimOrNull(firmName),
         'gst_no': _trimOrNull(gstNo),
         'phone': _trimOrNull(phone),
         'address': _trimOrNull(address),
-        'created_at': DateTime.now().millisecondsSinceEpoch,
+        'expected_pay_date': expectedPayDate,
+        if (openingDue != null) 'opening_due': openingDue,
+        'updated_at': now,
+        'is_dirty': 1,
+        'deleted_at': null,
+        'is_deleted': 0,
+      };
+      final wholesalerId = id ??
+          await txn.insert(
+            'wholesalers',
+            {...values, 'created_at': now, 'remote_id': _uuid()},
+          );
+      if (id != null) {
+        await txn.update(
+          'wholesalers',
+          values,
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+
+      final customers = await txn.query(
+        'bill_customers',
+        columns: ['id'],
+        where: 'wholesaler_id = ?',
+        whereArgs: [wholesalerId],
+        limit: 1,
+      );
+      final customerValues = <String, Object?>{
+        'name': trimmedName,
+        'firm_name': _trimOrNull(firmName),
+        'gst_no': _trimOrNull(gstNo),
+        'phone': _trimOrNull(phone),
+        'address': _trimOrNull(address),
+      };
+      if (customers.isEmpty) {
+        await txn.insert('bill_customers', {
+          ...customerValues,
+          'customer_type': 'wholesaler',
+          'wholesaler_id': wholesalerId,
+          'created_at': now,
+        });
+      } else {
+        await txn.update(
+          'bill_customers',
+          customerValues,
+          where: 'id = ?',
+          whereArgs: [customers.single['id']],
+        );
+      }
+      return wholesalerId;
+    });
+  }
+
+  Future<void> setWholesalerExpectedPayDate({
+    required int wholesalerId,
+    required int? expectedPayDate,
+  }) async {
+    final d = await db;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final changed = await d.update(
+      'wholesalers',
+      {
+        'expected_pay_date': expectedPayDate,
+        'updated_at': now,
+        'is_dirty': 1,
       },
-      conflictAlgorithm: ConflictAlgorithm.ignore,
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [wholesalerId],
     );
-    final rows = await d.query(
-      'bill_customers',
-      columns: ['id'],
-      where: 'customer_type = ? AND name = ? COLLATE NOCASE',
-      whereArgs: [customerType, trimmedName],
+    if (changed == 0) {
+      throw StateError('The wholesaler no longer exists.');
+    }
+  }
+
+  Future<int> recordWholesalerPayment({
+    required int wholesalerId,
+    int? billId,
+    required double amount,
+    String mode = defaultPaymentMode,
+    required int paidOn,
+    String? note,
+  }) async {
+    if (!amount.isFinite || amount <= 0) {
+      throw ArgumentError.value(amount, 'amount', 'Must be greater than zero.');
+    }
+    if (mode != 'cash' && mode != 'online') {
+      throw ArgumentError.value(mode, 'mode');
+    }
+    final d = await db;
+    return d.transaction((txn) async {
+      final wholesaler = await txn.query(
+        'wholesalers',
+        columns: ['id'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [wholesalerId],
+        limit: 1,
+      );
+      if (wholesaler.isEmpty) {
+        throw StateError('The wholesaler no longer exists.');
+      }
+      if (billId != null) {
+        final bill = await txn.query(
+          'local_bills',
+          columns: ['id'],
+          where: 'id = ? AND wholesaler_id = ? AND deleted_at IS NULL',
+          whereArgs: [billId, wholesalerId],
+          limit: 1,
+        );
+        if (bill.isEmpty) {
+          throw StateError(
+              'The selected bill does not belong to this wholesaler.');
+        }
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      return txn.insert('payments', {
+        'remote_id': _uuid(),
+        'wholesaler_id': wholesalerId,
+        'bill_id': billId,
+        'amount': amount,
+        'mode': mode,
+        'paid_on': paidOn,
+        'note': _trimOrNull(note),
+        'created_at': now,
+        'updated_at': now,
+        'is_dirty': 1,
+        'deleted_at': null,
+      });
+    });
+  }
+
+  static Future<int> _ensureWholesalerForCustomer(
+    DatabaseExecutor txn,
+    Map<String, Object?> customer,
+  ) async {
+    final linkedId = customer['wholesaler_id'] as int?;
+    if (linkedId != null) return linkedId;
+    final name = customer['name'] as String;
+    final matches = await txn.query(
+      'wholesalers',
+      where: 'name = ? COLLATE NOCASE',
+      whereArgs: [name],
+      orderBy: 'id',
       limit: 1,
     );
-    if (rows.isEmpty) {
-      throw StateError('Could not save customer "$trimmedName".');
-    }
-    return rows.single['id'] as int;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final wholesalerId = matches.isNotEmpty
+        ? matches.single['id'] as int
+        : await txn.insert('wholesalers', {
+            'remote_id': _uuid(),
+            'name': name,
+            'firm_name': customer['firm_name'],
+            'gst_no': customer['gst_no'],
+            'phone': customer['phone'],
+            'address': customer['address'],
+            'created_at': now,
+            'updated_at': now,
+            'is_dirty': 1,
+            'deleted_at': null,
+          });
+    await txn.update(
+      'bill_customers',
+      {'wholesaler_id': wholesalerId},
+      where: 'id = ?',
+      whereArgs: [customer['id']],
+    );
+    return wholesalerId;
   }
 
   Future<int> saveBill({
@@ -628,6 +1221,8 @@ class DbHelper {
     required List<Map<String, Object?>> items,
     double discountPercent = 0,
     double paidAmount = 0,
+    String paymentMode = defaultPaymentMode,
+    DateTime? createdAt,
   }) async {
     if (items.isEmpty) throw ArgumentError('A bill needs at least one item.');
     if (customerType != 'wholesaler' && customerType != 'retail') {
@@ -637,19 +1232,28 @@ class DbHelper {
         discountPercent < 0 ||
         discountPercent > 100 ||
         !paidAmount.isFinite ||
-        paidAmount < 0) {
+        paidAmount < 0 ||
+        (paymentMode != 'cash' && paymentMode != 'online')) {
       throw ArgumentError('Discount or paid amount is invalid.');
     }
     if (customerType == 'retail' && (discountPercent != 0 || paidAmount != 0)) {
       throw ArgumentError(
           'Retail bills do not accept discount or payment data.');
     }
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = (createdAt ?? DateTime.now()).millisecondsSinceEpoch;
     final d = await db;
     return d.transaction((txn) async {
       final customers = await txn.query(
         'bill_customers',
-        columns: ['id', 'name'],
+        columns: [
+          'id',
+          'name',
+          'wholesaler_id',
+          'firm_name',
+          'gst_no',
+          'phone',
+          'address'
+        ],
         where: 'id = ? AND customer_type = ?',
         whereArgs: [customerId, customerType],
         limit: 1,
@@ -657,6 +1261,9 @@ class DbHelper {
       if (customers.isEmpty) {
         throw StateError('Select a valid customer before creating the bill.');
       }
+      final wholesalerId = customerType == 'wholesaler'
+          ? await _ensureWholesalerForCustomer(txn, customers.single)
+          : null;
 
       final prepared = <Map<String, Object?>>[];
       final stockByBangle = <int, Map<String, Object?>>{};
@@ -778,19 +1385,26 @@ class DbHelper {
       final dueAmount = _roundCurrency(payableTotal - paidAmount);
 
       final billId = await txn.insert('local_bills', {
+        'remote_id': _uuid(),
         'customer_id': customerId,
         'customer_type': customerType,
         'customer_name': customers.single['name'],
+        'wholesaler_id': wholesalerId,
         'total': payableTotal,
         'subtotal': total,
         'discount_percent': appliedDiscountPercent,
         'discount_amount': discountAmount,
         'paid_amount': paidAmount,
         'due_amount': dueAmount,
+        'payment_mode': paidAmount > 0 ? paymentMode : null,
         'created_at': now,
+        'updated_at': now,
+        'is_dirty': 1,
       });
+      if (paidAmount > 0) await backfillBillReceipts(txn, billId: billId);
       for (final item in prepared) {
         await txn.insert('local_bill_items', {
+          'remote_id': _uuid(),
           'bill_id': billId,
           'bangle_id': item['bangle_id'],
           'description': item['description'],
@@ -805,6 +1419,9 @@ class DbHelper {
           'quantity': (item['sets'] as int) + (item['boxes'] as int),
           'unit_price': item['unit_price'],
           'line_total': item['line_total'],
+          'created_at': now,
+          'updated_at': now,
+          'is_dirty': 1,
         });
       }
       for (final entry in soldByBangle.entries) {

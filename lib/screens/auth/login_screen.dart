@@ -1,7 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../theme/app_theme.dart';
+import '../../design/st_theme.dart';
+import '../../theme/app_colors.dart';
 import '../../widgets/st_logo.dart';
 import '../../widgets/auth_text_field.dart';
 import '../../widgets/recovery_code_dialog.dart';
@@ -367,7 +368,7 @@ class _LoginScreenState extends State<LoginScreen> {
     // Lock auth UI to the light brand palette + light status bar icons,
     // independent of the system dark mode.
     return Theme(
-      data: AppTheme.light,
+      data: STTheme.light,
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.light,
         child: Scaffold(

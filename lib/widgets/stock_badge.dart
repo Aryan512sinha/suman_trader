@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../constants.dart';
-import '../theme/app_theme.dart';
+import '../theme/app_colors.dart';
 
 class StockBadge extends StatelessWidget {
   const StockBadge({super.key, required this.quantity});

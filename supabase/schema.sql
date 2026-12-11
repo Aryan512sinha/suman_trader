@@ -67,6 +67,8 @@ create table if not exists public.wholesalers (
   gst_no text,
   phone text,
   address text,
+  opening_due numeric(12,2) not null default 0,
+  expected_pay_date date,
   will_pay_on timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),

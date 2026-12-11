@@ -1,11 +1,20 @@
+import 'dart:async';
+
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../db/db_helper.dart';
+import '../../design/st_tokens.dart';
+import '../../design/st_widgets.dart';
+import '../../models/wholesaler.dart';
+import '../../services/bill_pdf_service.dart';
+import '../../services/billing_calculations.dart';
 import '../../sync/sync_reload_mixin.dart';
-import '../../widgets/sync_button.dart';
 
 class AdminWholesalersScreen extends StatefulWidget {
-  const AdminWholesalersScreen({super.key});
+  const AdminWholesalersScreen({super.key, this.active = true});
+
+  final bool active;
 
   @override
   State<AdminWholesalersScreen> createState() => _AdminWholesalersScreenState();
@@ -13,8 +22,15 @@ class AdminWholesalersScreen extends StatefulWidget {
 
 class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
     with SyncAndReloadMixin<AdminWholesalersScreen> {
-  List<Map<String, dynamic>> _items = [];
+  final _searchController = TextEditingController();
+  Timer? _searchTimer;
+
+  List<Map<String, Object?>> _wholesalers = [];
+  List<Map<String, Object?>> _filtered = [];
+  Map<int, WholesalerTotals> _totals = {};
   bool _loading = true;
+
+  String _search = '';
 
   @override
   void initState() {
@@ -22,16 +38,36 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
     _load();
   }
 
+  @override
+  void didUpdateWidget(covariant AdminWholesalersScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) _load();
+  }
+
+  @override
+  void dispose() {
+    _searchTimer?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() => _loading = true);
     try {
       final db = await DbHelper.instance.db;
-      final rows = await db.query('bill_customers');
+      final rows = await db.query(
+        'wholesalers',
+        where: 'deleted_at IS NULL',
+        orderBy: 'name COLLATE NOCASE',
+      );
       if (!mounted) return;
-      setState(() {
-        _items = rows;
-        _loading = false;
-      });
+      _wholesalers = rows;
+      final totals = await DbHelper.instance.getWholesalerTotals(rows);
+      if (!mounted) return;
+      _totals = totals;
+      _applySearch();
+      setState(() => _loading = false);
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -39,35 +75,874 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
     }
   }
 
+  void _applySearch() {
+    _filtered = _wholesalers.where((w) {
+      final name = (w['name'] as String?)?.toLowerCase() ?? '';
+      final firm = (w['firm_name'] as String?)?.toLowerCase() ?? '';
+      return name.contains(_search) || firm.contains(_search);
+    }).toList();
+  }
+
+  void _onSearchChanged(String value) {
+    _searchTimer?.cancel();
+    _searchTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      setState(() {
+        _search = value.trim();
+        _applySearch();
+      });
+    });
+  }
+
+  String _formatMoney(double value) => formatIndianMoney(value);
+
+  String _formatDate(int? ms) {
+    if (ms == null) return '';
+    return DateFormat('dd MMM yyyy')
+        .format(DateTime.fromMillisecondsSinceEpoch(ms));
+  }
+
+  bool _isOverdue(Map<String, Object?> w, WholesalerTotals t) =>
+      isWholesalerOverdue(
+        expectedPayDate: w['expected_pay_date'] as int?,
+        due: t.due,
+      );
+
+  Future<void> _openAddEdit([Map<String, Object?>? w]) async {
+    final saved = await showDialog<Map<String, Object?>>(
+      context: context,
+      builder: (_) => _WholesalerEditSheet(wholesaler: w),
+    );
+    if (saved == null || !mounted) return;
+    if (w == null) {
+      await _createWholesaler(saved);
+    } else {
+      await _updateWholesaler(w['id'] as int, saved);
+    }
+  }
+
+  Future<void> _createWholesaler(Map<String, Object?> data) async {
+    try {
+      await DbHelper.instance.saveWholesaler(
+        name: data['name'] as String,
+        firmName: data['firm_name'] as String?,
+        gstNo: data['gst_no'] as String?,
+        phone: data['phone'] as String?,
+        address: data['address'] as String?,
+        expectedPayDate: data['expected_pay_date'] as int?,
+        openingDue: data['opening_due'] as double,
+      );
+      if (!mounted) return;
+      await syncAndReload(_load, waitForCurrent: true);
+    } catch (error) {
+      if (mounted) snack('Could not save wholesaler: $error', error: true);
+    }
+  }
+
+  Future<void> _updateWholesaler(int id, Map<String, Object?> data) async {
+    try {
+      await DbHelper.instance.saveWholesaler(
+        id: id,
+        name: data['name'] as String,
+        firmName: data['firm_name'] as String?,
+        gstNo: data['gst_no'] as String?,
+        phone: data['phone'] as String?,
+        address: data['address'] as String?,
+        expectedPayDate: data['expected_pay_date'] as int?,
+        openingDue: data['opening_due'] as double,
+      );
+      if (!mounted) return;
+      await syncAndReload(_load, waitForCurrent: true);
+    } catch (error) {
+      if (mounted) snack('Could not update wholesaler: $error', error: true);
+    }
+  }
+
+  Future<void> _deleteWholesaler(Map<String, Object?> w) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete wholesaler?'),
+        content: Text('Remove ${w['name']} from the wholesaler list?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final id = w['id'] as int;
+    final name = w['name'] as String?;
+    final db = await DbHelper.instance.db;
+    final deletedAt = DateTime.now().millisecondsSinceEpoch;
+    try {
+      await db.update(
+        'wholesalers',
+        {
+          'deleted_at': deletedAt,
+          'is_deleted': 1,
+          'updated_at': deletedAt,
+          'is_dirty': 1,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      if (!mounted) return;
+      await syncAndReload(_load, waitForCurrent: true);
+    } catch (error) {
+      if (mounted) snack('Could not delete wholesaler: $error', error: true);
+      return;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Deleted $name'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () async {
+              try {
+                await db.update(
+                  'wholesalers',
+                  {
+                    'deleted_at': null,
+                    'is_deleted': 0,
+                    'updated_at': DateTime.now().millisecondsSinceEpoch,
+                    'is_dirty': 1,
+                  },
+                  where: 'id = ?',
+                  whereArgs: [id],
+                );
+                if (!mounted) return;
+                await syncAndReload(_load, waitForCurrent: true);
+              } catch (error) {
+                if (mounted) {
+                  snack('Could not restore wholesaler: $error', error: true);
+                }
+              }
+            },
+          ),
+          duration: const Duration(seconds: 5),
+        ),
+      );
+  }
+
+  Future<void> _recordPayment(Map<String, Object?> w) async {
+    try {
+      final bills =
+          await DbHelper.instance.getOutstandingWholesalerBills(w['id'] as int);
+      final totals = await DbHelper.instance.getWholesalerTotals([w]);
+      if (!mounted) return;
+      final result = await showDialog<Map<String, Object?>>(
+        context: context,
+        builder: (_) =>
+            _RecordPaymentSheet(bills: bills, due: totals[w['id']]!.due),
+      );
+      if (result == null || !mounted) return;
+      await DbHelper.instance.recordWholesalerPayment(
+        wholesalerId: w['id'] as int,
+        billId: result['bill_id'] as int?,
+        amount: result['amount'] as double,
+        mode: result['mode'] as String,
+        paidOn: result['paid_on'] as int,
+        note: result['note'] as String?,
+      );
+      if (!mounted) return;
+      await syncAndReload(_load, waitForCurrent: true);
+    } catch (error) {
+      if (mounted) snack('Could not record payment: $error', error: true);
+    }
+  }
+
+  Future<void> _pickExpectedPayDate(Map<String, Object?> w) async {
+    final existing = w['expected_pay_date'] as int?;
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: existing == null
+          ? now
+          : DateTime.fromMillisecondsSinceEpoch(existing),
+      firstDate: DateTime(2000),
+      lastDate: DateTime(now.year + 20),
+    );
+    if (picked == null || !mounted) return;
+    try {
+      await DbHelper.instance.setWholesalerExpectedPayDate(
+        wholesalerId: w['id'] as int,
+        expectedPayDate: DateTime(
+          picked.year,
+          picked.month,
+          picked.day,
+        ).millisecondsSinceEpoch,
+      );
+      if (!mounted) return;
+      await syncAndReload(_load, waitForCurrent: true);
+    } catch (e) {
+      if (mounted) snack('Could not update expected pay date: $e', error: true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Center(child: CircularProgressIndicator());
-    }
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Wholesalers'),
-        actions: [
-          SyncButton(onDone: _load, busy: syncing),
-        ],
+      backgroundColor: STTokens.bg,
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(STTokens.space16),
+          child: FilledButton.icon(
+            onPressed: () => _openAddEdit(),
+            icon: const Icon(Icons.add),
+            label: const Text('Add wholesaler'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(STTokens.filledButtonHeight),
+            ),
+          ),
+        ),
       ),
       body: RefreshIndicator(
         onRefresh: () => syncAndReload(_load),
-        child: ListView(
+        color: STTokens.primary,
+        backgroundColor: STTokens.surface,
+        child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(16),
-          children: _items.isEmpty
-              ? const [Center(child: Text('No wholesalers yet'))]
-              : _items
-                  .map(
-                    (c) => ListTile(
-                      title: Text(c['name'] ?? ''),
-                      subtitle: Text(c['firmName'] ?? ''),
-                      trailing: Text(c['phone'] ?? ''),
-                    ),
-                  )
-                  .toList(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: STHeader(
+                eyebrow: 'Admin',
+                title: 'Wholesalers',
+                actions: [
+                  STHeaderAction(
+                    icon: syncing ? Icons.sync : Icons.sync_rounded,
+                    tooltip: syncing ? 'Syncing' : 'Sync now',
+                    onPressed: syncing ? () {} : () => syncAndReload(_load),
+                  ),
+                ],
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(
+                STTokens.space16,
+                STTokens.space16,
+                STTokens.space16,
+                STTokens.space32 * 3,
+              ),
+              sliver: SliverList(
+                delegate: SliverChildListDelegate([
+                  STSearchField(
+                    controller: _searchController,
+                    hint: 'Search wholesaler...',
+                    onChanged: _onSearchChanged,
+                  ),
+                  const SizedBox(height: STTokens.space16),
+                  if (_loading)
+                    const STLoading()
+                  else if (_filtered.isEmpty)
+                    const STEmptyState(
+                      icon: Icons.store_outlined,
+                      title: 'No wholesalers',
+                      subtitle: 'Add your first wholesaler to get started.',
+                    )
+                  else
+                    ..._filtered.map((w) {
+                      final wid = w['id'] as int;
+                      final t = _totals[wid] ??
+                          const WholesalerTotals(paid: 0, due: 0);
+                      return _wholesalerCard(w, t);
+                    }),
+                ]),
+              ),
+            ),
+          ],
         ),
+      ),
+    );
+  }
+
+  Widget _wholesalerCard(
+    Map<String, Object?> wholesaler,
+    WholesalerTotals totals,
+  ) {
+    final firmName = (wholesaler['firm_name'] as String?)?.trim() ?? '';
+    final gstNo = (wholesaler['gst_no'] as String?)?.trim() ?? '';
+    final phone = (wholesaler['phone'] as String?)?.trim() ?? '';
+    final address = (wholesaler['address'] as String?)?.trim() ?? '';
+    final expectedPayDate = wholesaler['expected_pay_date'] as int?;
+    final overdue = _isOverdue(wholesaler, totals);
+    final subtitle =
+        [firmName, gstNo].where((value) => value.isNotEmpty).join(' · ');
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: STTokens.space12),
+      child: STCard(
+        onTap: () => _openAddEdit(wholesaler),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        wholesaler['name'] as String? ?? '',
+                        style: const TextStyle(
+                          color: STTokens.ink,
+                          fontSize: STTokens.stockTitleSize,
+                          fontWeight: STTokens.boldWeight,
+                        ),
+                      ),
+                      if (subtitle.isNotEmpty)
+                        Text(
+                          subtitle,
+                          style: const TextStyle(
+                            color: STTokens.inkSoft,
+                            fontSize: STTokens.stockSubtitleSize,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      _formatMoney(totals.paid),
+                      style: const TextStyle(
+                        color: STTokens.success,
+                        fontWeight: STTokens.boldWeight,
+                        fontSize: STTokens.stockTitleSize,
+                      ),
+                    ),
+                    const Text('Paid'),
+                    const SizedBox(height: STTokens.space4),
+                    Text(
+                      _formatMoney(totals.due),
+                      style: const TextStyle(
+                        color: STTokens.danger,
+                        fontWeight: STTokens.boldWeight,
+                        fontSize: STTokens.stockTitleSize,
+                      ),
+                    ),
+                    const Text('Due'),
+                  ],
+                ),
+              ],
+            ),
+            if (phone.isNotEmpty || address.isNotEmpty) ...[
+              const SizedBox(height: STTokens.space8),
+              if (phone.isNotEmpty) _infoRow(Icons.phone, phone),
+              if (address.isNotEmpty) _infoRow(Icons.location_on, address),
+            ],
+            const SizedBox(height: STTokens.space4),
+            if (totals.due > 0)
+              Row(
+                children: [
+                  Expanded(
+                    child: TextButton.icon(
+                      onPressed: () => _pickExpectedPayDate(wholesaler),
+                      icon: const Icon(Icons.event),
+                      label: Text(
+                        expectedPayDate == null
+                            ? 'Set expected pay date'
+                            : 'Will pay on: ${_formatDate(expectedPayDate)}',
+                        textAlign: TextAlign.left,
+                      ),
+                      style: TextButton.styleFrom(
+                        foregroundColor:
+                            overdue ? STTokens.danger : STTokens.inkSoft,
+                        alignment: Alignment.centerLeft,
+                      ),
+                    ),
+                  ),
+                  if (overdue)
+                    const STBadge(
+                      label: 'Overdue',
+                      tone: STBadgeTone.danger,
+                    ),
+                ],
+              )
+            else
+              _infoRow(Icons.event_available, 'No due'),
+            const SizedBox(height: STTokens.space8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _recordPayment(wholesaler),
+                    icon: const Icon(Icons.payment),
+                    label: const Text('Record payment'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: STTokens.primary,
+                      side: const BorderSide(color: STTokens.primary),
+                      minimumSize:
+                          const Size.fromHeight(STTokens.textButtonHeight),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(STTokens.radiusMd),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: STTokens.space8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _deleteWholesaler(wholesaler),
+                    icon: const Icon(Icons.delete_outline),
+                    label: const Text('Delete'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: STTokens.danger,
+                      side: const BorderSide(color: STTokens.danger),
+                      minimumSize:
+                          const Size.fromHeight(STTokens.textButtonHeight),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(STTokens.radiusMd),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _infoRow(IconData icon, String text, {bool overdue = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: STTokens.space4),
+      child: Row(
+        children: [
+          Icon(icon,
+              size: 16, color: overdue ? STTokens.danger : STTokens.inkFaint),
+          const SizedBox(width: STTokens.space8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                color: overdue ? STTokens.danger : STTokens.inkSoft,
+                fontSize: STTokens.stockSubtitleSize,
+                fontWeight:
+                    overdue ? STTokens.boldWeight : STTokens.regularWeight,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WholesalerEditSheet extends StatefulWidget {
+  final Map<String, Object?>? wholesaler;
+  const _WholesalerEditSheet({this.wholesaler});
+
+  @override
+  State<_WholesalerEditSheet> createState() => _WholesalerEditSheetState();
+}
+
+class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
+  final _nameController = TextEditingController();
+  final _firmController = TextEditingController();
+  final _gstController = TextEditingController();
+  final _phoneController = TextEditingController();
+  final _addressController = TextEditingController();
+  final _openingDueController = TextEditingController();
+  int? _expectedPayDate;
+  String? _error;
+  String? _dueError;
+
+  bool get _isEdit => widget.wholesaler != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.wholesaler != null) {
+      final w = widget.wholesaler!;
+      _nameController.text = w['name'] as String? ?? '';
+      _firmController.text = w['firm_name'] as String? ?? '';
+      _gstController.text = w['gst_no'] as String? ?? '';
+      _phoneController.text = w['phone'] as String? ?? '';
+      _addressController.text = w['address'] as String? ?? '';
+      _expectedPayDate = w['expected_pay_date'] as int?;
+      _openingDueController.text =
+          Wholesaler.fromMap(w).openingDue.toStringAsFixed(2);
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _firmController.dispose();
+    _gstController.dispose();
+    _phoneController.dispose();
+    _addressController.dispose();
+    _openingDueController.dispose();
+    super.dispose();
+  }
+
+  double? get _openingDue {
+    final text = _openingDueController.text.trim();
+    if (text.isEmpty) return 0;
+    if (!RegExp(r'^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$').hasMatch(text)) {
+      return null;
+    }
+    final value = double.tryParse(text);
+    return value != null && isValidOpeningDue(value) ? value : null;
+  }
+
+  bool _validate() {
+    if (_openingDue == null) {
+      setState(
+          () => _dueError = 'Enter a valid amount with up to 2 decimal places');
+      return false;
+    }
+    if (_nameController.text.trim().isEmpty) {
+      setState(() => _error = 'Name is required');
+      return false;
+    }
+    final phone = _phoneController.text.trim();
+    if (phone.isNotEmpty && !RegExp(r'^\d+$').hasMatch(phone)) {
+      setState(() => _error = 'Phone must contain digits only');
+      return false;
+    }
+    final gst = _gstController.text.trim();
+    if (gst.isNotEmpty && gst.length != 15) {
+      setState(() => _error = 'GST no. must be 15 characters');
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _expectedPayDate != null
+          ? DateTime.fromMillisecondsSinceEpoch(_expectedPayDate!)
+          : DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2030),
+    );
+    if (picked != null && mounted) {
+      setState(() => _expectedPayDate = picked.millisecondsSinceEpoch);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      title: Text(_isEdit ? 'Edit wholesaler' : 'Add wholesaler'),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_error != null)
+              Container(
+                padding: const EdgeInsets.all(STTokens.space12),
+                decoration: BoxDecoration(
+                  color: STTokens.dangerTint,
+                  borderRadius: BorderRadius.circular(STTokens.radiusMd),
+                ),
+                child: Text(
+                  _error!,
+                  style: const TextStyle(
+                    color: STTokens.danger,
+                    fontSize: STTokens.stockSubtitleSize,
+                  ),
+                ),
+              ),
+            const SizedBox(height: STTokens.space12),
+            STFormField(
+              controller: _nameController,
+              hint: 'Wholesaler name *',
+              onChanged: (_) => setState(() => _error = null),
+            ),
+            const SizedBox(height: STTokens.space12),
+            STFormField(
+              controller: _firmController,
+              hint: 'Firm name',
+              onChanged: (_) => setState(() => _error = null),
+            ),
+            const SizedBox(height: STTokens.space12),
+            STFormField(
+              controller: _gstController,
+              hint: 'GST no. (15 chars)',
+              onChanged: (_) => setState(() => _error = null),
+            ),
+            const SizedBox(height: STTokens.space12),
+            STFormField(
+              controller: _phoneController,
+              hint: 'Phone (digits only)',
+              onChanged: (_) => setState(() => _error = null),
+            ),
+            const SizedBox(height: STTokens.space12),
+            STFormField(
+              controller: _addressController,
+              hint: 'Address',
+              onChanged: (_) => setState(() => _error = null),
+            ),
+            const SizedBox(height: STTokens.space12),
+            TextField(
+              controller: _openingDueController,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'Due amount (₹)',
+                hintText: '0',
+                prefixText: '₹ ',
+                errorText: _dueError,
+              ),
+              onChanged: (_) => setState(() => _dueError = null),
+            ),
+            const SizedBox(height: STTokens.space12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _pickDate,
+                    icon: const Icon(Icons.event),
+                    label: Text(
+                      _expectedPayDate == null
+                          ? 'Expected pay date'
+                          : DateFormat('dd MMM yyyy').format(
+                              DateTime.fromMillisecondsSinceEpoch(
+                                  _expectedPayDate!)),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize:
+                          const Size.fromHeight(STTokens.textButtonHeight),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(STTokens.radiusMd),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () {
+            if (!_validate()) return;
+            Navigator.pop(context, {
+              'name': _nameController.text.trim(),
+              'firm_name': _firmController.text.trim(),
+              'gst_no': _gstController.text.trim(),
+              'phone': _phoneController.text.trim(),
+              'address': _addressController.text.trim(),
+              'opening_due': _openingDue!,
+              'expected_pay_date': _expectedPayDate,
+            });
+          },
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+class _RecordPaymentSheet extends StatefulWidget {
+  final List<Map<String, Object?>> bills;
+  final double due;
+  const _RecordPaymentSheet({required this.bills, required this.due});
+
+  @override
+  State<_RecordPaymentSheet> createState() => _RecordPaymentSheetState();
+}
+
+class _RecordPaymentSheetState extends State<_RecordPaymentSheet> {
+  final _amountController = TextEditingController();
+  final _noteController = TextEditingController();
+  String _mode = defaultPaymentMode;
+  int? _billId;
+  int? _paidOn;
+  String? _note;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _paidOn = DateTime.now().millisecondsSinceEpoch;
+    if (widget.bills.length == 1) {
+      _billId = widget.bills.single['id'] as int;
+    }
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  bool _validate() {
+    final amount = double.tryParse(_amountController.text.trim());
+    if (amount == null || amount <= 0) {
+      setState(() => _error = 'Enter a valid amount');
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: kolkataDate(DateTime.fromMillisecondsSinceEpoch(_paidOn!)),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2030),
+    );
+    if (picked != null && mounted) {
+      setState(() => _paidOn = kolkataMidnight(picked));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      title: const Text('Record payment'),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.due == 0
+                  ? 'No due'
+                  : 'Due: ${formatIndianMoney(widget.due)}',
+              style: TextStyle(
+                  color: widget.due > 0 ? STTokens.danger : STTokens.success),
+            ),
+            if (_error != null)
+              Container(
+                padding: const EdgeInsets.all(STTokens.space12),
+                decoration: BoxDecoration(
+                  color: STTokens.dangerTint,
+                  borderRadius: BorderRadius.circular(STTokens.radiusMd),
+                ),
+                child: Text(
+                  _error!,
+                  style: const TextStyle(
+                    color: STTokens.danger,
+                    fontSize: STTokens.stockSubtitleSize,
+                  ),
+                ),
+              ),
+            const SizedBox(height: STTokens.space12),
+            if (widget.bills.isNotEmpty) ...[
+              DropdownButtonFormField<int>(
+                initialValue: _billId ?? 0,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Apply to'),
+                items: [
+                  const DropdownMenuItem(
+                      value: 0, child: Text('Wholesaler account')),
+                  for (final bill in widget.bills)
+                    DropdownMenuItem(
+                      value: bill['id'] as int,
+                      child: Text('Bill #${bill['id']}'),
+                    ),
+                ],
+                onChanged: (id) =>
+                    setState(() => _billId = id == 0 ? null : id),
+              ),
+              const SizedBox(height: STTokens.space12),
+            ],
+            STFormField(
+              controller: _amountController,
+              hint: 'Amount',
+              onChanged: (_) => setState(() => _error = null),
+            ),
+            const SizedBox(height: STTokens.space12),
+            const Text('Mode (Cash by default)',
+                style: TextStyle(
+                    color: STTokens.inkSoft,
+                    fontSize: STTokens.sectionLabelSize)),
+            const SizedBox(height: STTokens.space8),
+            Row(
+              children: [
+                _modeChip('cash', 'Cash'),
+                const SizedBox(width: STTokens.space8),
+                _modeChip('online', 'Online'),
+              ],
+            ),
+            const SizedBox(height: STTokens.space12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _pickDate,
+                    icon: const Icon(Icons.event),
+                    label: Text(DateFormat('dd MMM yyyy').format(kolkataDate(
+                        DateTime.fromMillisecondsSinceEpoch(_paidOn!)))),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize:
+                          const Size.fromHeight(STTokens.textButtonHeight),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(STTokens.radiusMd),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: STTokens.space12),
+            STFormField(
+              controller: _noteController,
+              hint: 'Note (optional)',
+              onChanged: (v) => _note = v.trim().isEmpty ? null : v.trim(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () {
+            if (!_validate()) return;
+            Navigator.pop(context, {
+              'amount': double.parse(_amountController.text.trim()),
+              'mode': _mode,
+              'paid_on': _paidOn,
+              'note': _note,
+              'bill_id': _billId,
+            });
+          },
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+
+  Widget _modeChip(String mode, String label) {
+    final selected = _mode == mode;
+    return Expanded(
+      child: STChip(
+        label: label,
+        selected: selected,
+        dotColor: selected ? STTokens.primary : null,
+        onTap: () => setState(() => _mode = mode),
       ),
     );
   }

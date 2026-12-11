@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../constants.dart';
+
 class Bangle {
   final int? id;
   final String imagePath;
@@ -46,24 +48,29 @@ class Bangle {
         ),
         createdAt = createdAt ?? DateTime.now();
 
-  Map<String, dynamic> toMap() => {
-        'id': id,
-        'imagePath': imagePath,
-        'image_remote_path': imageRemotePath,
-        'image_embedding':
-            imageEmbedding == null ? null : jsonEncode(imageEmbedding),
-        'type': type,
-        'description': description,
-        'color': color,
-        'size': size,
-        'unit': unit,
-        'quantity': quantity,
-        'sets': sets,
-        'boxes': boxes,
-        'createdAt': createdAt.millisecondsSinceEpoch,
-        'created_at': createdAt.millisecondsSinceEpoch,
-        'added_by': addedBy,
-      };
+  Map<String, dynamic> toMap() {
+    if (type == kAllTypes) {
+      throw ArgumentError.value(type, 'type', 'Choose a stock type.');
+    }
+    return {
+      'id': id,
+      'imagePath': imagePath,
+      'image_remote_path': imageRemotePath,
+      'image_embedding':
+          imageEmbedding == null ? null : jsonEncode(imageEmbedding),
+      'type': type,
+      'description': description,
+      'color': color,
+      'size': size,
+      'unit': unit,
+      'quantity': quantity,
+      'sets': sets,
+      'boxes': boxes,
+      'createdAt': createdAt.millisecondsSinceEpoch,
+      'created_at': createdAt.millisecondsSinceEpoch,
+      'added_by': addedBy,
+    };
+  }
 
   Bangle copyWith({
     int? id,

@@ -5,6 +5,10 @@ import 'package:bangle_stock/models/bangle.dart';
 import 'package:bangle_stock/models/box_inventory.dart';
 import 'package:bangle_stock/screens/auth/login_screen.dart';
 import 'package:bangle_stock/screens/admin/admin_home_screen.dart';
+import 'package:bangle_stock/screens/staff/add_edit_screen.dart';
+import 'package:bangle_stock/screens/staff/home_screen.dart';
+import 'package:bangle_stock/design/st_theme.dart';
+import 'package:bangle_stock/design/st_widgets.dart';
 import 'package:bangle_stock/services/bangle_embedding_service.dart';
 import 'package:bangle_stock/state/auth_session.dart';
 import 'package:bangle_stock/theme/app_theme.dart';
@@ -355,27 +359,26 @@ void main() {
     expect(find.text('Inventory'), findsWidgets);
     expect(find.byTooltip('Settings'), findsOneWidget);
     expect(find.text('Bangle type'), findsOneWidget);
-    expect(find.text('Find stock by photo'), findsOneWidget);
-    expect(find.text('Matching result'), findsOneWidget);
+    expect(find.text('Find by photo'), findsOneWidget);
+    expect(find.text(kAllTypes), findsOneWidget);
     expect(AppTheme.light.colorScheme.primary, AppColors.darkGreen);
 
     await tester.tap(find.text('Bill').last);
     await tester.pump();
-    expect(find.text('New Bill'), findsOneWidget);
-    expect(find.text('Select wholesaler'), findsOneWidget);
+    expect(find.text('New bill'), findsOneWidget);
+    expect(find.text('Choose wholesaler'), findsOneWidget);
     expect(find.text('Subtotal'), findsOneWidget);
     expect(find.text('Discount %'), findsOneWidget);
     expect(find.text('Paid'), findsOneWidget);
     expect(find.text('Due'), findsOneWidget);
 
-    await tester.tap(find.byType(DropdownButtonFormField<String>).first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Retailer').last);
+    await tester.tap(find.text('Retail'));
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );
     await tester.pump();
-    expect(find.text('Total amount'), findsOneWidget);
+    expect(find.text('Choose retailer'), findsOneWidget);
+    expect(find.text('Total'), findsOneWidget);
     expect(find.text('Due'), findsNothing);
     expect(find.text('Discount %'), findsNothing);
 
@@ -415,6 +418,86 @@ void main() {
       size: 'All',
     );
     expect(none, isEmpty);
+  });
+
+  test('All combines with text, colour and size', () {
+    final items = _seedItems()
+        .asMap()
+        .entries
+        .map((entry) => entry.value.copyWith(id: entry.key + 1))
+        .toList();
+    expect(filterBangles(items, type: kAllTypes), items);
+    expect(filterBangles(items, type: 'Churi'), items.take(2));
+    expect(
+        filterBangles(items,
+            type: kAllTypes, search: 'red', color: 'Red', size: kSizes.first),
+        [items.first]);
+    expect(
+        filterBangles(items,
+            type: kAllTypes, search: 'red', color: 'Blue', size: kSizes.first),
+        isEmpty);
+    final invalid = Bangle(
+        imagePath: '',
+        description: '',
+        color: 'Red',
+        size: kSizes.first,
+        type: kAllTypes);
+    expect(invalid.toMap, throwsArgumentError);
+  });
+
+  testWidgets(
+      'staff filters stock by type and the stock form offers real types',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 844));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(() {
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      tester.binding.setSurfaceSize(null);
+    });
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+          MaterialApp(theme: STTheme.light, home: const HomeScreen()));
+      await DbHelper.instance.getAll();
+      await tester.pump();
+    });
+    await tester.pumpAndSettle();
+    final dropdown = find.byType(DropdownButton<String>);
+    expect(tester.widget<DropdownButton<String>>(dropdown).value, kAllTypes);
+    expect(tester.widget<DropdownButton<String>>(dropdown).items!.first.value,
+        kAllTypes);
+    expect(find.widgetWithText(STStockCard, 'Gold'), findsOneWidget);
+    await tester.tap(dropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Churi').last);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(STStockCard, 'Gold'), findsNothing);
+    expect(find.widgetWithText(STStockCard, 'Blue'), findsOneWidget);
+    await tester.tap(find.byTooltip('Switch to grid'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(STStockCard, 'Blue'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Find by photo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Camera'), findsOneWidget);
+    expect(find.text('Gallery'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+          MaterialApp(theme: STTheme.light, home: const AddEditScreen()));
+      await DbHelper.instance.getAll();
+      await tester.pump();
+    });
+    final stockType = find.widgetWithText(
+      DropdownButtonFormField<String>,
+      kBangleTypes.first,
+    );
+    await tester.ensureVisible(stockType);
+    await tester.tap(stockType);
+    await tester.pumpAndSettle();
+    expect(find.text(kAllTypes), findsNothing);
+    expect(find.text('Churi'), findsWidgets);
   });
 
   test('custom values are trimmed, de-duplicated and case-insensitive', () {
