@@ -25,6 +25,9 @@ dependencies:
   flutter_secure_storage: ^9.2.2
   archive: ^4.5.0
   tflite_flutter: ^0.12.1
+  pdf: ^3.13.1
+  printing: ^5.15.1
+  url_launcher: ^6.3.3
 
 dev_dependencies:
   flutter_test:
@@ -39,6 +42,8 @@ flutter:
   assets:
     - assets/branding/logo.png
     - assets/model/bangle_model.tflite
+    - assets/fonts/NotoSans-Regular.ttf
+    - assets/fonts/NotoSans-Bold.ttf
   fonts:
     - family: Poppins
       fonts:

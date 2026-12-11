@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
 import '../../models/box_inventory.dart';
+import 'bill_history_screen.dart';
+import 'bill_preview_screen.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/bangle_image.dart';
 
@@ -381,6 +383,11 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
       );
       if (!mounted) return;
       _showMessage('Bill #$billId created · Total ${_formatAmount(_total)}');
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => BillPreviewScreen(billId: billId)),
+      );
+      if (!mounted) return;
       if (widget.closeOnSave) {
         Navigator.of(context).pop(billId);
       } else {
@@ -439,6 +446,17 @@ class _AdminBillScreenState extends State<AdminBillScreen> {
             ),
           ],
         ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.history),
+            tooltip: 'Bill history',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const BillHistoryScreen()),
+              );
+            },
+          ),
+        ],
       ),
       body: Column(
         children: [
