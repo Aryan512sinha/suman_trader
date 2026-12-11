@@ -1,11 +1,10 @@
-import 'package:flutter/material.dart' as material;
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config/supabase_config.dart';
 import 'screens/auth/splash_screen.dart';
-import 'theme/app_colors.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
@@ -20,13 +19,12 @@ Future<void> main() async {
   if (url.isNotEmpty && key.isNotEmpty) {
     await Supabase.initialize(url: url, anonKey: key);
   }
-  material.FlutterError.onError = (details) {
-    material.debugPrint(details.exceptionAsString());
-  };
-  material.ErrorWidget.builder = (details) {
-    material.debugPrint('${details.exception}\n${details.stack}');
-    return material.MaterialApp(
-      home: material.Scaffold(
+  ErrorWidget.builder = (details) {
+    if (kDebugMode) {
+      debugPrint('${details.exception}\n${details.stack}');
+    }
+    return MaterialApp(
+      home: Scaffold(
         backgroundColor: const Color(0xFFF5F2E8),
         body: SafeArea(
           child: Center(

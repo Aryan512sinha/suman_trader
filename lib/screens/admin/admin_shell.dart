@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'admin_all_stock_screen.dart';
 import 'admin_bill_screen.dart';
