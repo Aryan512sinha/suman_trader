@@ -56,21 +56,22 @@ class _AdminIncomeScreenState extends State<AdminIncomeScreen>
       ),
       body: RefreshIndicator(
         onRefresh: () => syncAndReload(_load),
-        child: _items.isEmpty
-            ? const Center(child: Text('No income records yet'))
-            : ListView.builder(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16),
-                itemCount: _items.length,
-                itemBuilder: (_, i) {
-                  final b = _items[i];
-                  return ListTile(
-                    title: Text('Bill #${b['id']}'),
-                    subtitle: Text('${b['customerType'] ?? ''} · ${b['createdAt'] ?? ''}'),
-                    trailing: Text('₹ ${b['total'] ?? '0'}'),
-                  );
-                },
-              ),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: _items.isEmpty
+              ? const [Center(child: Text('No income records yet'))]
+              : _items
+                  .map(
+                    (b) => ListTile(
+                      title: Text('Bill #${b['id']}'),
+                      subtitle: Text(
+                          '${b['customerType'] ?? ''} · ${b['createdAt'] ?? ''}'),
+                      trailing: Text('₹ ${b['total'] ?? '0'}'),
+                    ),
+                  )
+                  .toList(),
+        ),
       ),
     );
   }

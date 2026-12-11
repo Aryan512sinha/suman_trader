@@ -53,21 +53,21 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
       ),
       body: RefreshIndicator(
         onRefresh: () => syncAndReload(_load),
-        child: _items.isEmpty
-            ? const Center(child: Text('No wholesalers yet'))
-            : ListView.builder(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16),
-                itemCount: _items.length,
-                itemBuilder: (_, i) {
-                  final c = _items[i];
-                  return ListTile(
-                    title: Text(c['name'] ?? ''),
-                    subtitle: Text(c['firmName'] ?? ''),
-                    trailing: Text(c['phone'] ?? ''),
-                  );
-                },
-              ),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: _items.isEmpty
+              ? const [Center(child: Text('No wholesalers yet'))]
+              : _items
+                  .map(
+                    (c) => ListTile(
+                      title: Text(c['name'] ?? ''),
+                      subtitle: Text(c['firmName'] ?? ''),
+                      trailing: Text(c['phone'] ?? ''),
+                    ),
+                  )
+                  .toList(),
+        ),
       ),
     );
   }

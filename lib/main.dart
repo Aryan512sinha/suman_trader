@@ -23,27 +23,34 @@ Future<void> main() async {
   material.FlutterError.onError = (details) {
     material.debugPrint(details.exceptionAsString());
   };
-  material.ErrorWidget.builder = (details) => material.MaterialApp(
-        home: material.Scaffold(
-          backgroundColor: const Color(0xFFF5F2E8),
-          body: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text('Something went wrong'),
-                  const SizedBox(height: 12),
-                  FilledButton(
-                    onPressed: () {},
-                    child: const Text('Back to login'),
-                  ),
-                ],
+  material.ErrorWidget.builder = (details) {
+    material.debugPrint('${details.exception}\n${details.stack}');
+    return material.MaterialApp(
+      home: material.Scaffold(
+        backgroundColor: const Color(0xFFF5F2E8),
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Something went wrong'),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: () {},
+                      child: const Text('Back to login'),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
         ),
-      );
+      ),
+    );
+  };
   runApp(const BangleApp());
 }
 
