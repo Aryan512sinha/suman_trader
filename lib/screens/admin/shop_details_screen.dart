@@ -73,6 +73,12 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
         ),
       );
       if (mounted) _showMessage('Shop details saved.');
+    } on ShopProfileSyncException catch (error) {
+      if (mounted) {
+        _showMessage(
+          'Saved on this device, but cloud sync failed: ${error.message}',
+        );
+      }
     } catch (error) {
       if (mounted) _showMessage('Could not save shop details: $error');
     } finally {

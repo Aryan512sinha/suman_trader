@@ -120,6 +120,17 @@ create table if not exists public.payments (
   deleted_at timestamptz
 );
 
+create table if not exists public.shop_profile (
+  id smallint primary key check (id = 1),
+  shop_name text not null default 'SUMAN TRADERS',
+  address text,
+  phone text,
+  gst_no text,
+  email text,
+  footer_note text,
+  updated_at timestamptz not null default now()
+);
+
 -- updated_at trigger
 create or replace function public.touch_updated_at()
 returns trigger
@@ -134,7 +145,7 @@ $$;
 do $$
 declare t text;
 begin
-  for t in select unnest(array['profiles','bangles','wholesalers','bills','bill_items','payments']) loop
+  for t in select unnest(array['profiles','bangles','wholesalers','bills','bill_items','payments','shop_profile']) loop
     execute format('drop trigger if exists trg_%s_touch on public.%s', t, t);
     execute format('create trigger trg_%s_touch before update on public.%s for each row execute function public.touch_updated_at()', t, t);
   end loop;
@@ -155,6 +166,7 @@ alter table public.wholesalers enable row level security;
 alter table public.bills enable row level security;
 alter table public.bill_items enable row level security;
 alter table public.payments enable row level security;
+alter table public.shop_profile enable row level security;
 
 -- profiles policies
 create policy profiles_self_select on public.profiles for select using (id = auth.uid());
@@ -171,6 +183,15 @@ create policy wholesalers_admin_all on public.wholesalers for all using (public.
 create policy bills_admin_all on public.bills for all using (public.is_admin()) with check (public.is_admin());
 create policy bill_items_admin_all on public.bill_items for all using (public.is_admin()) with check (public.is_admin());
 create policy payments_admin_all on public.payments for all using (public.is_admin()) with check (public.is_admin());
+create policy shop_profile_admin_all on public.shop_profile for all using (public.is_admin()) with check (public.is_admin());
+create policy shop_profile_authenticated_read on public.shop_profile
+  for select using (auth.uid() is not null);
+
+grant select, insert, update, delete on public.shop_profile to authenticated;
+
+insert into public.shop_profile (id, shop_name, email)
+values (1, 'SUMAN TRADERS', 'sumantrader12@gmail.com')
+on conflict (id) do nothing;
 
 -- adjust_stock RPC
 create or replace function public.adjust_stock(p_id uuid, p_delta int)

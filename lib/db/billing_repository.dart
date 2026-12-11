@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'db_helper.dart';
 import '../models/shop_profile.dart';
@@ -31,6 +33,40 @@ class BillingRepository {
 
   Future<ShopProfile?> getShopProfile() async {
     await _ensureShopProfileTable();
+    final localRow = await _getLocalShopProfileRow();
+    final localProfile = localRow == null ? null : _profileFromRow(localRow);
+    final client = _authenticatedClient;
+    if (client == null) return localProfile;
+
+    try {
+      final row =
+          await client.from('shop_profile').select().eq('id', 1).maybeSingle();
+      if (row == null) {
+        if (localProfile != null) {
+          await _upsertCloudProfile(client, localProfile);
+        }
+        return localProfile;
+      }
+
+      final cloudUpdatedAt = _timestampMillis(row['updated_at']);
+      final localUpdatedAt = _timestampMillis(localRow?['updated_at']);
+      if (localProfile != null && localUpdatedAt > cloudUpdatedAt) {
+        await _upsertCloudProfile(client, localProfile);
+        return localProfile;
+      }
+
+      final cloudProfile = _profileFromRow(row);
+      await _saveLocalShopProfile(cloudProfile, updatedAt: cloudUpdatedAt);
+      return cloudProfile;
+    } catch (error) {
+      debugPrint(
+        '[billing] Cloud shop-profile read failed; using local profile: $error',
+      );
+      return localProfile;
+    }
+  }
+
+  Future<Map<String, Object?>?> _getLocalShopProfileRow() async {
     final rows = await (await DbHelper.instance.db).query(
       'shop_profile',
       where: 'id = ?',
@@ -38,7 +74,10 @@ class BillingRepository {
       limit: 1,
     );
     if (rows.isEmpty) return null;
-    final row = rows.single;
+    return rows.single;
+  }
+
+  ShopProfile _profileFromRow(Map<String, Object?> row) {
     return ShopProfile(
       shopName: row['shop_name'] as String,
       address: row['address'] as String?,
@@ -51,6 +90,40 @@ class BillingRepository {
 
   Future<void> saveShopProfile(ShopProfile profile) async {
     await _ensureShopProfileTable();
+    await _saveLocalShopProfile(profile);
+    final client = _authenticatedClient;
+    if (client == null) return;
+
+    try {
+      await _upsertCloudProfile(client, profile);
+    } catch (error) {
+      debugPrint('[billing] Cloud shop-profile save failed: $error');
+      throw ShopProfileSyncException(error.toString());
+    }
+  }
+
+  Future<void> _upsertCloudProfile(
+    SupabaseClient client,
+    ShopProfile profile,
+  ) async {
+    await client.from('shop_profile').upsert(
+      {
+        'id': 1,
+        'shop_name': profile.shopName.trim(),
+        'address': _optionalText(profile.address),
+        'phone': _optionalText(profile.phone),
+        'gst_no': _optionalText(profile.gstNo),
+        'email': _optionalText(profile.email),
+        'footer_note': _optionalText(profile.footerNote),
+      },
+      onConflict: 'id',
+    );
+  }
+
+  Future<void> _saveLocalShopProfile(
+    ShopProfile profile, {
+    int? updatedAt,
+  }) async {
     await (await DbHelper.instance.db).insert(
       'shop_profile',
       {
@@ -61,10 +134,19 @@ class BillingRepository {
         'gst_no': _optionalText(profile.gstNo),
         'email': _optionalText(profile.email),
         'footer_note': _optionalText(profile.footerNote),
-        'updated_at': DateTime.now().millisecondsSinceEpoch,
+        'updated_at': updatedAt ?? DateTime.now().millisecondsSinceEpoch,
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  SupabaseClient? get _authenticatedClient {
+    try {
+      final client = Supabase.instance.client;
+      return client.auth.currentUser == null ? null : client;
+    } on AssertionError {
+      return null;
+    }
   }
 
   Future<Map<String, Object?>?> getBill(int billId) async {
@@ -113,4 +195,20 @@ class BillingRepository {
     final trimmed = value?.trim();
     return trimmed == null || trimmed.isEmpty ? null : trimmed;
   }
+
+  int _timestampMillis(Object? value) {
+    if (value is num) return value.toInt();
+    final asInt = int.tryParse('$value');
+    if (asInt != null) return asInt;
+    return DateTime.tryParse('$value')?.millisecondsSinceEpoch ?? 0;
+  }
+}
+
+class ShopProfileSyncException implements Exception {
+  const ShopProfileSyncException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
 }
