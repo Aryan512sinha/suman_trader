@@ -11,7 +11,6 @@ import 'package:bangle_stock/theme/app_theme.dart';
 import 'package:bangle_stock/utils/custom_options.dart';
 import 'package:bangle_stock/utils/stock_filters.dart';
 import 'package:bangle_stock/widgets/sell_sheet.dart';
-import 'package:flutter_localizations/flutter_localizations.dart' as fl;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -344,7 +343,6 @@ void main() {
         home: const AdminHomeScreen(),
         localizationsDelegates: <LocalizationsDelegate<dynamic>>[
           ...GlobalMaterialLocalizations.delegates,
-          fl.GlobalMaterialLocalizations.delegate,
         ],
         supportedLocales: const [Locale('en', 'US')],
       ),
@@ -442,7 +440,6 @@ void main() {
         home: const LoginScreen(),
         localizationsDelegates: <LocalizationsDelegate<dynamic>>[
           ...GlobalMaterialLocalizations.delegates,
-          fl.GlobalMaterialLocalizations.delegate,
         ],
         supportedLocales: const [Locale('en', 'US')],
       ),

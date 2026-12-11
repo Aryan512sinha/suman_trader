@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'sync_service.dart';
 
@@ -13,7 +13,9 @@ mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
 
   void snack(String msg, {bool error = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         content: Text(msg),
