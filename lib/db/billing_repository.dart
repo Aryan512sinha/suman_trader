@@ -47,6 +47,12 @@ class BillingRepository {
     _shopProfileTableReady = true;
   }
 
+  Future<ShopProfile?> getCachedShopProfile() async {
+    await _ensureShopProfileTable();
+    final row = await _getLocalShopProfileRow();
+    return row == null ? null : _profileFromRow(row);
+  }
+
   Future<ShopProfile?> getShopProfile() async {
     await _ensureShopProfileTable();
     final localRow = await _getLocalShopProfileRow();

@@ -8,22 +8,36 @@ import '../sync/sync_service.dart';
 import '../utils/stock_filters.dart';
 import 'bangle_embedding_service.dart';
 
-Future<({List<StockPhotoMatch> matches, int unavailable, Object? syncError})>
-    rankStockMatches(
+Future<
+    ({
+      List<StockPhotoMatch> matches,
+      int unavailable,
+      bool generatedEmbeddings
+    })> rankStockMatches(
   List<double> query,
   String type, {
   String search = '',
   String color = 'All',
   String size = 'All',
   Future<List<double>> Function(String)? embedFile,
+  PhotoMatchSession? session,
 }) async {
   final embed = embedFile ?? BangleEmbeddingService.instance.embedFile;
-  final candidates = filterBangles(await DbHelper.instance.getAll(),
-      type: type, search: search, color: color, size: size);
+  final candidates = filterBangles(
+      await (session?.stock ?? DbHelper.instance.getAll()),
+      type: type,
+      search: search,
+      color: color,
+      size: size);
   final ranked = <StockPhotoMatch>[];
   var unavailable = 0;
   var generatedEmbeddings = false;
   for (var bangle in candidates) {
+    final cached = session?.scores[bangle.id];
+    if (cached != null) {
+      ranked.add(cached);
+      continue;
+    }
     var embedding = bangle.imageEmbedding;
     if (embedding == null) {
       final withPhoto = await _ensureLocalPhoto(bangle);
@@ -40,10 +54,12 @@ Future<({List<StockPhotoMatch> matches, int unavailable, Object? syncError})>
       generatedEmbeddings = true;
       bangle = bangle.copyWith(imageEmbedding: embedding);
     }
-    ranked.add((
+    final match = (
       bangle: bangle,
       score: cosineSimilarity(query, embedding),
-    ));
+    );
+    session?.scores[bangle.id!] = match;
+    ranked.add(match);
   }
   ranked.sort((left, right) => right.score.compareTo(left.score));
   final results = ranked.take(8).toList();
@@ -56,20 +72,33 @@ Future<({List<StockPhotoMatch> matches, int unavailable, Object? syncError})>
     } else {
       bangle = withPhoto;
     }
-    visible.add((bangle: bangle, score: result.score));
+    final match = (bangle: bangle, score: result.score);
+    session?.scores[bangle.id!] = match;
+    visible.add(match);
   }
-  Object? syncError;
-  if (generatedEmbeddings) {
-    try {
-      if (Supabase.instance.isInitialized &&
-          Supabase.instance.client.auth.currentUser != null) {
-        await SyncService.instance.push();
-      }
-    } catch (error) {
-      syncError = error;
+  return (
+    matches: visible,
+    unavailable: unavailable,
+    generatedEmbeddings: generatedEmbeddings
+  );
+}
+
+/// A single query and stock snapshot. The filter bar discards it on retake or stock changes.
+class PhotoMatchSession {
+  final stock = DbHelper.instance.getAll();
+  final scores = <int, StockPhotoMatch>{};
+}
+
+Future<void> syncGeneratedEmbeddings(void Function(String) onWarning) async {
+  try {
+    if (Supabase.instance.isInitialized &&
+        Supabase.instance.client.auth.currentUser != null) {
+      final result = await SyncService.instance.sync(waitForCurrent: true);
+      if (!result.isOk || result.warnings.isNotEmpty) onWarning(result.message);
     }
+  } catch (error) {
+    onWarning('Cloud sync failed: $error');
   }
-  return (matches: visible, unavailable: unavailable, syncError: syncError);
 }
 
 Future<Bangle?> _ensureLocalPhoto(Bangle bangle) async {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -69,6 +71,10 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   double get _due => _roundCurrency(_total - _paid);
 
   @override
+  Set<String> get syncTables =>
+      const {'wholesalers', 'local_bills', 'bangles', 'box_inventory'};
+
+  @override
   void initState() {
     super.initState();
     final initialBangle = widget.initialBangle;
@@ -100,12 +106,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
 
   Future<void> _loadStock() async {
     try {
-      final stock = await DbHelper.instance.getAll();
-      final inventories = <int, BoxInventory>{};
-      for (final item in stock) {
-        final inventory = await DbHelper.instance.getBoxInventory(item.id!);
-        if (inventory != null) inventories[item.id!] = inventory;
-      }
+      final stock = await DbHelper.instance.getAll(includeEmbeddings: false);
+      final inventories = await DbHelper.instance.getBoxInventories();
       if (mounted) {
         setState(() {
           _stock = stock;
@@ -123,10 +125,11 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   }
 
   Future<void> _loadCustomers() async {
-    setState(() => _loadingCustomers = true);
+    final type = _customerType;
+    if (_customers.isEmpty) setState(() => _loadingCustomers = true);
     try {
-      final customers = await DbHelper.instance.getBillCustomers(_customerType);
-      if (!mounted) return;
+      final customers = await DbHelper.instance.getBillCustomers(type);
+      if (!mounted || type != _customerType) return;
       setState(() {
         _customers = customers;
         if (!_customers
@@ -136,7 +139,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
         _loadingCustomers = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || type != _customerType) return;
       setState(() => _loadingCustomers = false);
       _showMessage('Could not load customers: $error', isError: true);
     }
@@ -249,7 +252,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   }
 
   Future<void> _chooseBangle() async {
-    final stock = await DbHelper.instance.getAll();
+    final stock = await DbHelper.instance.getAll(includeEmbeddings: false);
     if (!mounted) return;
     setState(() => _stock = stock);
     final candidates = stock.where((bangle) {
@@ -423,8 +426,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
       );
       if (!mounted) return;
       _showMessage('Bill #$billId created · Total ${_formatAmount(_total)}');
-      await syncAndReload(_reloadBilling, waitForCurrent: true);
-      if (!mounted) return;
+      unawaited(syncAndReload(_reloadBilling, waitForCurrent: true));
       await Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => BillPreviewScreen(billId: billId)),
       );
@@ -529,7 +531,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
           ),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: () => syncAndReload(_reloadBilling),
+              onRefresh: () => refreshLocalThenSync(_reloadBilling),
               child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(STTokens.space16),

@@ -26,9 +26,14 @@ class _AdminIncomeScreenState extends State<AdminIncomeScreen>
   DateTime _selectedMonth = kolkataDate(DateTime.now());
   DateTime _selectedYear = kolkataDate(DateTime.now());
 
-  List<Map<String, Object?>> _payments = [];
+  IncomeTotals _totals = const IncomeTotals(online: 0, cash: 0);
+  int _request = 0;
   double _outstandingDue = 0;
   bool _loading = true;
+
+  @override
+  Set<String> get syncTables =>
+      const {'wholesalers', 'local_bills', 'payments'};
 
   @override
   void initState() {
@@ -44,17 +49,18 @@ class _AdminIncomeScreenState extends State<AdminIncomeScreen>
 
   Future<void> _load() async {
     if (!mounted) return;
-    setState(() => _loading = true);
+    final request = ++_request;
     try {
-      final payments = await DbHelper.instance.getIncomePayments();
+      final totals =
+          await DbHelper.instance.getIncomeTotals(_selectedDate, _period);
       final outstandingDue =
           await DbHelper.instance.getOutstandingWholesalerDue();
-      if (!mounted) return;
-      _payments = payments;
+      if (!mounted || request != _request) return;
+      _totals = totals;
       _outstandingDue = outstandingDue;
       setState(() => _loading = false);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() => _loading = false);
       snack('Could not load income: $e', error: true);
     }
@@ -93,6 +99,7 @@ class _AdminIncomeScreenState extends State<AdminIncomeScreen>
     );
     if (!mounted || picked == null) return;
     setState(() {
+      _loading = true;
       if (isYear) {
         _selectedYear = DateTime(picked.year);
       } else if (isMonth) {
@@ -101,18 +108,14 @@ class _AdminIncomeScreenState extends State<AdminIncomeScreen>
         _selectedDay = picked;
       }
     });
+    await _load();
   }
 
   @override
   Widget build(BuildContext context) {
-    final totals = calculateIncomeTotals(
-      payments: _payments,
-      selected: _selectedDate,
-      period: _period,
-    );
-    final total = totals.total;
-    final online = totals.online;
-    final cash = totals.cash;
+    final total = _totals.total;
+    final online = _totals.online;
+    final cash = _totals.cash;
     final label = switch (_tabIndex) {
       0 => _formatDateLabel(_selectedDay),
       1 => _formatMonthLabel(_selectedMonth),
@@ -122,7 +125,7 @@ class _AdminIncomeScreenState extends State<AdminIncomeScreen>
     return Scaffold(
       backgroundColor: STTokens.bg,
       body: RefreshIndicator(
-        onRefresh: () => syncAndReload(_load),
+        onRefresh: () => refreshLocalThenSync(_load),
         color: STTokens.primary,
         backgroundColor: STTokens.surface,
         child: CustomScrollView(
@@ -155,7 +158,13 @@ class _AdminIncomeScreenState extends State<AdminIncomeScreen>
                     STSegmented(
                       options: _tabs,
                       index: _tabIndex,
-                      onChanged: (i) => setState(() => _tabIndex = i),
+                      onChanged: (i) {
+                        setState(() {
+                          _tabIndex = i;
+                          _loading = true;
+                        });
+                        _load();
+                      },
                     ),
                     const SizedBox(height: STTokens.space16),
                     Row(

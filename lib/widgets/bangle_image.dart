@@ -36,87 +36,101 @@ class BangleImage extends StatefulWidget {
   final VoidCallback? onLongPress;
   final bool thumbnail;
 
-  static final Map<String, bool> _inFlight = {};
-
   @override
   State<BangleImage> createState() => _BangleImageState();
 }
 
 class _BangleImageState extends State<BangleImage> {
-  String? _localPath;
-  bool _loading = false;
+  late Future<String?> _displayPath;
 
   @override
   void initState() {
     super.initState();
-    _localPath = widget.path;
-    _maybeDownload();
+    _displayPath = _resolve();
   }
 
   @override
   void didUpdateWidget(covariant BangleImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.path != widget.path || oldWidget.remotePath != widget.remotePath) {
-      _localPath = widget.path;
-      _maybeDownload();
+    if (oldWidget.path != widget.path ||
+        oldWidget.remotePath != widget.remotePath ||
+        oldWidget.thumbnail != widget.thumbnail ||
+        oldWidget.bangleId != widget.bangleId) {
+      _displayPath = _resolve();
     }
   }
 
-  Future<void> _maybeDownload() async {
+  Future<String?> _resolve() async {
+    var path = widget.path;
     final remote = widget.remotePath;
-    if (remote == null || remote.isEmpty) return;
-    final local = _localPath ?? '';
-    if (local.isNotEmpty && File(local).existsSync()) return;
-    final key = remote;
-    if (BangleImage._inFlight[key] == true) return;
-    BangleImage._inFlight[key] = true;
-    if (mounted) setState(() => _loading = true);
-    try {
+    final id = widget.bangleId;
+    final thumbnail = widget.thumbnail;
+    if (path.isEmpty || !await File(path).exists()) {
+      if (remote == null || remote.isEmpty) return null;
       final downloaded = await SyncService.instance.downloadPhoto(remote);
-      if (downloaded != null) {
-        if (widget.bangleId != null) {
-          final db = await DbHelper.instance.db;
-          await db.update('bangles', {'imagePath': downloaded}, where: 'id = ?', whereArgs: [widget.bangleId]);
-        }
-        if (mounted) {
-          setState(() => _localPath = downloaded);
-          debugPrint('[photo] downloaded $remote');
-        }
+      if (downloaded == null) return null;
+      path = downloaded;
+      if (id != null) {
+        final db = await DbHelper.instance.db;
+        await db.update('bangles', {'imagePath': path},
+            where: 'id = ? AND image_remote_path = ?', whereArgs: [id, remote]);
       }
-    } catch (e) {
-      debugPrint('[photo] download FAILED ${widget.bangleId ?? ''}: $e');
-    } finally {
-      BangleImage._inFlight.remove(key);
-      if (mounted) setState(() => _loading = false);
     }
+    if (thumbnail) {
+      final small = thumbnailPathFor(path);
+      if (await File(small).exists()) return small;
+    }
+    return path;
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final effectivePath = _localPath ?? widget.path;
-    final file = File(effectivePath);
     Widget image = SizedBox(
       width: widget.width,
       height: widget.height,
-      child: file.existsSync()
-          ? Image.file(file, width: widget.width, height: widget.height, fit: widget.fit)
-          : (_loading ? const CircularProgressIndicator() : _placeholder(scheme)),
+      child: FutureBuilder<String?>(
+        future: _displayPath,
+        builder: (context, snapshot) {
+          final path = snapshot.data;
+          if (snapshot.connectionState != ConnectionState.done || path == null) {
+            return _placeholder(scheme);
+          }
+          return Image.file(File(path),
+              width: widget.width,
+              height: widget.height,
+              fit: widget.fit,
+              cacheWidth: widget.thumbnail
+                  ? ((widget.width ?? 72) *
+                          MediaQuery.devicePixelRatioOf(context))
+                      .ceil()
+                  : null,
+              errorBuilder: (_, __, ___) => _placeholder(scheme));
+        },
+      ),
     );
     if (widget.borderRadius != BorderRadius.zero) {
       image = ClipRRect(borderRadius: widget.borderRadius, child: image);
     }
-    Widget child = Semantics(label: widget.semanticLabel, container: true, child: image);
+    Widget child =
+        Semantics(label: widget.semanticLabel, container: true, child: image);
     if (widget.onTap != null || widget.onLongPress != null) {
-      child = GestureDetector(behavior: HitTestBehavior.opaque, onTap: widget.onTap, onLongPress: widget.onLongPress, child: child);
+      child = GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          onLongPress: widget.onLongPress,
+          child: child);
     }
-    if (widget.heroTag != null) child = Hero(tag: widget.heroTag!, child: child);
+    if (widget.heroTag != null) {
+      child = Hero(tag: widget.heroTag!, child: child);
+    }
     return child;
   }
 
   Widget _placeholder(ColorScheme scheme) => Container(
         color: scheme.surfaceContainerHighest,
         alignment: Alignment.center,
-        child: Icon(Icons.photo_library_outlined, color: scheme.onSurfaceVariant, size: 32),
+        child: Icon(Icons.photo_library_outlined,
+            color: scheme.onSurfaceVariant, size: 32),
       );
 }

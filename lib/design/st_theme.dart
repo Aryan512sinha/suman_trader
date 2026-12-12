@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../theme/shared_axis_page_transitions.dart';
 import 'st_tokens.dart';
 
 abstract final class STTheme {
@@ -43,6 +44,10 @@ abstract final class STTheme {
 
     return ThemeData(
       useMaterial3: true,
+      pageTransitionsTheme: PageTransitionsTheme(builders: {
+        ...const PageTransitionsTheme().builders,
+        TargetPlatform.android: const SharedAxisPageTransitionsBuilder(),
+      }),
       colorScheme: scheme,
       fontFamily: STTokens.bodyFont,
       scaffoldBackgroundColor: STTokens.bg,

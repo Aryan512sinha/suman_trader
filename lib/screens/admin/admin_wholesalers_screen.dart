@@ -33,6 +33,10 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
   String _search = '';
 
   @override
+  Set<String> get syncTables =>
+      const {'wholesalers', 'local_bills', 'payments'};
+
+  @override
   void initState() {
     super.initState();
     _load();
@@ -53,7 +57,6 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
 
   Future<void> _load() async {
     if (!mounted) return;
-    setState(() => _loading = true);
     try {
       final db = await DbHelper.instance.db;
       final rows = await db.query(
@@ -307,7 +310,7 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
         ),
       ),
       body: RefreshIndicator(
-        onRefresh: () => syncAndReload(_load),
+        onRefresh: () => refreshLocalThenSync(_load),
         color: STTokens.primary,
         backgroundColor: STTokens.surface,
         child: CustomScrollView(

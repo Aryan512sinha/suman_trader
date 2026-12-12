@@ -481,6 +481,14 @@ void main() {
         period: IncomePeriod.day);
     expect(income.online, 4000);
     expect(income.cash, 0);
+    final daily = await DbHelper.instance
+        .getIncomeTotals(DateTime(2026, 12, 15), IncomePeriod.day);
+    expect(daily.online, income.online);
+    expect(daily.cash, income.cash);
+    final unchanged = SyncResult();
+    await service.pullBillingTables(client, db, unchanged);
+    expect(unchanged.received, 0);
+    expect(unchanged.changedTables, isEmpty);
     expect(requests, contains(('payments', '2026-12-15T05:58:00.000Z')));
 
     await db.update('wholesalers', {'name': 'Local edit', 'is_dirty': 1});

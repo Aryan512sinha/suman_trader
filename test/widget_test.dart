@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bangle_stock/constants.dart';
 import 'package:bangle_stock/main.dart';
 import 'package:bangle_stock/db/db_helper.dart';
@@ -5,6 +7,8 @@ import 'package:bangle_stock/models/bangle.dart';
 import 'package:bangle_stock/models/box_inventory.dart';
 import 'package:bangle_stock/screens/auth/login_screen.dart';
 import 'package:bangle_stock/screens/admin/admin_home_screen.dart';
+import 'package:bangle_stock/screens/admin/admin_all_stock_screen.dart';
+import 'package:bangle_stock/screens/admin/admin_bill_screen.dart';
 import 'package:bangle_stock/screens/staff/add_edit_screen.dart';
 import 'package:bangle_stock/screens/staff/home_screen.dart';
 import 'package:bangle_stock/design/st_theme.dart';
@@ -319,8 +323,7 @@ void main() {
     expect(retailNames, isNot(contains('Only wholesale customer')));
   });
 
-  testWidgets('home renders at 1.3x text scale without overflow',
-      (tester) async {
+  testWidgets('login renders immediately at 1.3x text scale', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     tester.platformDispatcher.textScaleFactorTestValue = 1.3;
     addTearDown(() {
@@ -328,12 +331,9 @@ void main() {
       tester.binding.setSurfaceSize(null);
     });
 
-    await tester.pumpWidget(const BangleApp());
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-
+    await tester.pumpWidget(BangleApp(cloudReady: Completer<bool>().future));
     expect(tester.takeException(), isNull);
-    expect(find.text('SUMAN TRADERS'), findsWidgets);
+    expect(find.text('Welcome back'), findsOneWidget);
   });
 
   testWidgets('admin opens inventory and can reach green-themed settings',
@@ -359,6 +359,8 @@ void main() {
     expect(find.text('Inventory'), findsWidgets);
     expect(find.byTooltip('Settings'), findsOneWidget);
     expect(find.text('Bangle type'), findsOneWidget);
+    expect(find.byType(AdminAllStockScreen, skipOffstage: false), findsNothing);
+    expect(find.byType(AdminBillScreen, skipOffstage: false), findsNothing);
     expect(find.text('Find by photo'), findsOneWidget);
     expect(find.text(kAllTypes), findsOneWidget);
     expect(AppTheme.light.colorScheme.primary, AppColors.darkGreen);
@@ -383,6 +385,30 @@ void main() {
     expect(find.text('Discount %'), findsNothing);
 
     await tester.tap(find.text('Inventory').last);
+    await tester.pump();
+    expect(find.byType(AdminBillScreen, skipOffstage: false), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Bill').last);
+      await tester.pump();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    expect(find.text('Choose retailer'), findsOneWidget);
+    final tabFade = find
+        .ancestor(
+            of: find.byType(IndexedStack),
+            matching: find.byType(FadeTransition))
+        .first;
+    expect(tester.widget<FadeTransition>(tabFade).opacity.value, lessThan(1));
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(tester.widget<FadeTransition>(tabFade).opacity.value, 1);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.tap(find.text('Inventory').last);
+    await tester.pump();
+    expect(tester.widget<FadeTransition>(tabFade).opacity.value, 1);
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 120)));
     await tester.pump();
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();

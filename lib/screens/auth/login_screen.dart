@@ -15,7 +15,9 @@ import '../../screens/admin/admin_home_screen.dart';
 import '../../screens/admin/forgot_password_screen.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({super.key, this.cloudReady});
+
+  final Future<bool>? cloudReady;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -24,6 +26,25 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final _auth = AdminAuthService();
   final _supa = SupabaseAuthService();
+  bool _signingIn = false;
+
+  Future<void> _runSignIn(Future<void> Function() signIn) async {
+    if (_signingIn) return;
+    final elapsed = Stopwatch()..start();
+    setState(() => _signingIn = true);
+    try {
+      if (await widget.cloudReady == false) {
+        if (mounted) {
+          setState(() => _formError = 'Cloud sign-in is unavailable.');
+        }
+        return;
+      }
+      if (mounted) await signIn();
+    } finally {
+      debugPrint('[perf] sign-in flow: ${elapsed.elapsedMilliseconds} ms');
+      if (mounted) setState(() => _signingIn = false);
+    }
+  }
 
   bool _isAdmin = true;
   bool _obscurePassword = true;
@@ -66,6 +87,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _switchRole(bool isAdmin) {
+    if (_signingIn) return;
     setState(() {
       _isAdmin = isAdmin;
       _clearErrors();
@@ -126,9 +148,15 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_usernameError != null || _passwordError != null) return;
 
     try {
+      final phase = Stopwatch()..start();
       await _supa.signIn(username, password);
+      debugPrint(
+          '[perf] password authentication: ${phase.elapsedMilliseconds} ms');
+      phase.reset();
       if (!mounted) return;
       final role = await _supa.currentRole();
+      debugPrint('[perf] role lookup: ${phase.elapsedMilliseconds} ms');
+      if (!mounted) return;
       if (role == 'admin') {
         _goAdminHome();
         return;
@@ -136,6 +164,7 @@ class _LoginScreenState extends State<LoginScreen> {
       setState(() => _formError = 'Role not admin ($role)');
       return;
     } catch (e) {
+      if (!mounted) return;
       setState(() => _formError = 'Supabase: $e');
       return;
     }
@@ -165,29 +194,48 @@ class _LoginScreenState extends State<LoginScreen> {
     final username = _usernameController.text.trim().toLowerCase();
     final password = _passwordController.text;
     try {
-      await Supabase.instance.client.auth.signInWithPassword(email: '$username@sumantraders.app', password: password);
-      final row = await Supabase.instance.client.from('profiles').select('role, disabled').eq('id', Supabase.instance.client.auth.currentUser!.id).maybeSingle();
+      final phase = Stopwatch()..start();
+      await Supabase.instance.client.auth.signInWithPassword(
+          email: '$username@sumantraders.app', password: password);
+      debugPrint(
+          '[perf] password authentication: ${phase.elapsedMilliseconds} ms');
+      phase.reset();
+      final row = await Supabase.instance.client
+          .from('profiles')
+          .select('role, disabled')
+          .eq('id', Supabase.instance.client.auth.currentUser!.id)
+          .maybeSingle();
+      debugPrint('[perf] role lookup: ${phase.elapsedMilliseconds} ms');
+      if (!mounted) return;
       if (row == null) {
         await Supabase.instance.client.auth.signOut();
+        if (!mounted) return;
         setState(() => _formError = 'No profile found');
         return;
       }
       if (row['role'] != 'staff') {
         await Supabase.instance.client.auth.signOut();
+        if (!mounted) return;
         setState(() => _formError = 'This account is not a staff account');
         return;
       }
       if (row['disabled'] == true) {
         await Supabase.instance.client.auth.signOut();
+        if (!mounted) return;
         setState(() => _formError = 'This account is disabled. Ask the admin');
         return;
       }
       AuthSession.instance.login(AppRole.staff);
-      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const HomeScreen()));
+      Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const HomeScreen()));
     } catch (e) {
+      if (!mounted) return;
       final s = e.toString().toLowerCase();
-      if (s.contains('socket') || s.contains('host lookup') || s.contains('timeout')) {
-        setState(() => _formError = 'Connect to the internet to sign in the first time');
+      if (s.contains('socket') ||
+          s.contains('host lookup') ||
+          s.contains('timeout')) {
+        setState(() =>
+            _formError = 'Connect to the internet to sign in the first time');
       } else if (s.contains('invalid')) {
         setState(() => _formError = 'Wrong username or password');
       } else if (s.contains('42501')) {
@@ -318,7 +366,7 @@ class _LoginScreenState extends State<LoginScreen> {
         _formErrorWidget(),
         const SizedBox(height: 20),
         FilledButton(
-          onPressed: _submitAdmin,
+          onPressed: _signingIn ? null : () => _runSignIn(_submitAdmin),
           style: FilledButton.styleFrom(
             backgroundColor: AppColors.darkGreen,
             foregroundColor: Colors.white,
@@ -386,18 +434,33 @@ class _LoginScreenState extends State<LoginScreen> {
                       const SizedBox(height: 24),
                       if (_isAdmin)
                         _adminForm()
-                        else
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              AuthTextField(label: 'Username', controller: _usernameController, errorText: _usernameError),
-                              const SizedBox(height: 16),
-                              AuthTextField(label: 'Password', controller: _passwordController, obscureText: _obscurePassword, errorText: _passwordError, suffixIcon: AuthVisibilityToggle(obscure: _obscurePassword, onToggle: () => setState(() => _obscurePassword = !_obscurePassword))),
-                              const SizedBox(height: 20),
-                              FilledButton(onPressed: _signInStaff, child: const Text('Sign in')),
-                              if (_formError != null) _formErrorWidget(),
-                            ],
-                          ),
+                      else
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            AuthTextField(
+                                label: 'Username',
+                                controller: _usernameController,
+                                errorText: _usernameError),
+                            const SizedBox(height: 16),
+                            AuthTextField(
+                                label: 'Password',
+                                controller: _passwordController,
+                                obscureText: _obscurePassword,
+                                errorText: _passwordError,
+                                suffixIcon: AuthVisibilityToggle(
+                                    obscure: _obscurePassword,
+                                    onToggle: () => setState(() =>
+                                        _obscurePassword = !_obscurePassword))),
+                            const SizedBox(height: 20),
+                            FilledButton(
+                                onPressed: _signingIn
+                                    ? null
+                                    : () => _runSignIn(_signInStaff),
+                                child: const Text('Sign in')),
+                            if (_formError != null) _formErrorWidget(),
+                          ],
+                        ),
                     ],
                   ),
                 ),

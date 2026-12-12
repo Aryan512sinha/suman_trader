@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'sync_service.dart';
@@ -9,7 +11,20 @@ import 'sync_service.dart';
 mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
   bool _syncing = false;
 
+  Set<String> get syncTables => const {'bangles', 'box_inventory'};
+
   bool get syncing => _syncing;
+
+  Future<void> refreshLocalThenSync(Future<void> Function() reload) async {
+    try {
+      await reload();
+      if (mounted && !_syncing) {
+        unawaited(syncAndReload(reload, localAlreadyLoaded: true));
+      }
+    } catch (error) {
+      snack('Could not refresh: $error', error: true);
+    }
+  }
 
   void snack(String msg, {bool error = false}) {
     if (!mounted) return;
@@ -32,12 +47,17 @@ mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
   Future<void> syncAndReload(
     Future<void> Function() reload, {
     bool waitForCurrent = false,
+    bool localAlreadyLoaded = false,
   }) async {
+    var needsReload = true;
     setState(() => _syncing = true);
     try {
       final result =
           await SyncService.instance.sync(waitForCurrent: waitForCurrent);
-      if (result.isOk) {
+      needsReload = !localAlreadyLoaded ||
+          !result.isOk ||
+          result.changedTables.any(syncTables.contains);
+      if (result.isOk && result.warnings.isEmpty) {
         snack('Sync complete');
       } else {
         snack(result.message, error: true);
@@ -45,8 +65,13 @@ mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
     } catch (e) {
       snack('Sync failed: $e', error: true);
     } finally {
-      if (mounted) setState(() => _syncing = false);
-      await reload();
+      try {
+        if (mounted && needsReload) await reload();
+      } catch (error) {
+        snack('Could not refresh: $error', error: true);
+      } finally {
+        if (mounted) setState(() => _syncing = false);
+      }
     }
   }
 }

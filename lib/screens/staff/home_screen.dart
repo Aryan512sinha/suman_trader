@@ -102,7 +102,7 @@ class _HomeScreenState extends State<HomeScreen>
       _photoMatches != null;
 
   Future<void> _loadInitial() async {
-    final data = await DbHelper.instance.getAll();
+    final data = await DbHelper.instance.getAll(includeEmbeddings: false);
     if (!mounted) return;
     _stock.replaceAll(data);
     setState(() => _loading = false);
@@ -117,6 +117,10 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _openForm([Bangle? bangle]) async {
+    if (bangle != null) {
+      bangle = await DbHelper.instance.getStockItem(bangle.id!);
+      if (bangle == null || !mounted) return;
+    }
     final saved = await Navigator.push<Bangle?>(
       context,
       MaterialPageRoute(builder: (_) => AddEditScreen(bangle: bangle)),
@@ -163,6 +167,8 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _delete(Bangle b) async {
+    final originalRow = await DbHelper.instance.getStockItem(b.id!);
+    if (originalRow == null || !mounted) return;
     final original = await readIfExists(b.imagePath);
     final thumbnail = await readIfExists(thumbnailPathFor(b.imagePath));
     await DbHelper.instance.delete(b.id!);
@@ -178,7 +184,7 @@ class _HomeScreenState extends State<HomeScreen>
           original: original,
           thumbnail: thumbnail,
         );
-        await DbHelper.instance.restore(b);
+        await DbHelper.instance.restore(originalRow);
         if (mounted) _stock.upsert(b);
       },
     );
@@ -248,7 +254,7 @@ class _HomeScreenState extends State<HomeScreen>
       ),
       body: SlidableAutoCloseBehavior(
         child: RefreshIndicator(
-          onRefresh: () => syncAndReload(_loadInitial),
+          onRefresh: () => refreshLocalThenSync(_loadInitial),
           color: STTokens.primary,
           backgroundColor: STTokens.surface,
           child: CustomScrollView(
@@ -330,6 +336,7 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
                 sliver: SliverToBoxAdapter(
                   child: StockFilterBar(
+                    stockSnapshot: _stock.items.value,
                     type: _typeFilter,
                     matching: _photoMatches != null,
                     search: _search,
@@ -454,7 +461,9 @@ class _HomeScreenState extends State<HomeScreen>
         child: _slidableCard(bangle, score),
       ),
     );
-    if (_didAnimateFirstLoad) return child;
+    if (_didAnimateFirstLoad || MediaQuery.disableAnimationsOf(context)) {
+      return child;
+    }
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
       duration: Duration(milliseconds: 220 + (index % 8) * 30),

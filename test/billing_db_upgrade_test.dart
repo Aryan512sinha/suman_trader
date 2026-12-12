@@ -170,7 +170,7 @@ void main() {
   test('upgrading to v19 preserves backfilled receipts and tombstones',
       () async {
     final db = await DbHelper.instance.db;
-    expect(await db.getVersion(), 19);
+    expect(await db.getVersion(), 20);
     final before = await db.query('payments', orderBy: 'id');
     expect(before.map((row) => row['amount']), [10000, 3000]);
     expect(before.map((row) => row['is_dirty']), [1, 1]);

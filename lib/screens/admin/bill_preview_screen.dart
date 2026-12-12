@@ -34,7 +34,14 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
     final bill = await _repository.getBill(widget.billId);
     if (bill == null) throw StateError('Bill #${widget.billId} was not found.');
     final items = await _repository.getBillItems(widget.billId);
-    final profile = await _repository.getShopProfile();
+    final cached = await _repository.getCachedShopProfile();
+    final profile = cached ?? await _repository.getShopProfile();
+    if (cached != null) {
+      _repository.getShopProfile().catchError((Object error) {
+        debugPrint('[billing] Could not refresh shop details: $error');
+        return cached;
+      });
+    }
     final bytes = await _pdfService.buildBillPdf(
       bill: bill,
       items: items,

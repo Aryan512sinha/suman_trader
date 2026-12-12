@@ -36,13 +36,22 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
   }
 
   Future<void> _loadInventory() async {
-    setState(() {
-      _loading = true;
-      _loadError = null;
-    });
+    if (!mounted) return;
     try {
-      var items = await DbHelper.instance.getAll();
-      if (mounted) setState(() => _items = items);
+      final load = Stopwatch()..start();
+      final items = await DbHelper.instance.getAll(includeEmbeddings: false);
+      if (mounted) {
+        if (_loading) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            debugPrint(
+                '[perf] first admin inventory frame after load started: ${load.elapsedMilliseconds} ms');
+          });
+        }
+        setState(() {
+          _items = items;
+          _loadError = null;
+        });
+      }
     } catch (error) {
       if (mounted) setState(() => _loadError = error.toString());
     } finally {
@@ -122,42 +131,53 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: () => syncAndReload(_loadInventory),
-        child: ListView(
+        onRefresh: () => refreshLocalThenSync(_loadInventory),
+        child: ListView.builder(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
-          children: [
-            StockFilterBar(
-              type: _selectedType,
-              onTypeChanged: (type) => setState(() => _selectedType = type),
-              matching: _photoMatches != null,
-              onMatchesChanged: (matches) =>
-                  setState(() => _photoMatches = matches),
-            ),
-            const SizedBox(height: 8),
-            if (_loading)
-              const Center(
+          itemCount: 1 +
+              (_loading || _loadError != null || matchingItems.isEmpty
+                  ? 1
+                  : matchingItems.length),
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: StockFilterBar(
+                    stockSnapshot: _items,
+                    type: _selectedType,
+                    onTypeChanged: (type) =>
+                        setState(() => _selectedType = type),
+                    matching: _photoMatches != null,
+                    onMatchesChanged: (matches) =>
+                        setState(() => _photoMatches = matches),
+                  ));
+            }
+            if (_loading) {
+              return const Center(
                 child: Padding(
                   padding: EdgeInsets.all(28),
                   child: CircularProgressIndicator(),
                 ),
-              )
-            else if (_loadError != null)
-              _loadErrorState(textTheme)
-            else if (matchingItems.isEmpty)
-              _emptyState(textTheme)
-            else
-              for (final item in matchingItems)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: BangleCard(
-                    bangle: item,
-                    onSell: () => _startBill(item),
-                    matchScore: scores[item.id],
-                    detail: item.description.isEmpty ? null : item.description,
-                  ),
-                ),
-          ],
+              );
+            }
+            if (_loadError != null) {
+              return _loadErrorState(textTheme);
+            }
+            if (matchingItems.isEmpty) {
+              return _emptyState(textTheme);
+            }
+            final item = matchingItems[index - 1];
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: BangleCard(
+                bangle: item,
+                onSell: () => _startBill(item),
+                matchScore: scores[item.id],
+                detail: item.description.isEmpty ? null : item.description,
+              ),
+            );
+          },
         ),
       ),
     );

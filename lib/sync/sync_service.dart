@@ -10,6 +10,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../db/db_helper.dart';
+import '../state/auth_session.dart';
 import '../services/billing_calculations.dart';
 
 enum SyncErrorType { offline, failed, retry }
@@ -44,9 +45,11 @@ SyncErrorType classifyError(Object e) {
 enum SyncStatus { ok, offline, failed, notSignedIn, busy }
 
 class SyncResult {
+  final _knownBillingRows = <(String, String)>{};
   final _billingPushed = <String, int>{};
   SyncStatus status = SyncStatus.ok;
   bool offline = false;
+  final changedTables = <String>{};
   int sent = 0;
   int received = 0;
   int salesSent = 0;
@@ -106,19 +109,22 @@ class SyncService {
     debugPrint('[sync] start');
     try {
       await _step('push', result, () => _pushImpl(result));
-      await _step(
-          'billing push',
-          result,
-          () async => pushBillingTables(
-              Supabase.instance.client, await DbHelper.instance.db, result));
+      if (AuthSession.instance.role != AppRole.staff) {
+        await _step(
+            'billing push',
+            result,
+            () async => pushBillingTables(
+                Supabase.instance.client, await DbHelper.instance.db, result));
+      }
       await _step('sales', result, () => _replayImpl(result));
       await _step('pull', result, () => _pullImpl(result));
-      await _step(
-          'billing pull',
-          result,
-          () async => pullBillingTables(
-              Supabase.instance.client, await DbHelper.instance.db, result));
-      await _step('profiles', result, () => fetchProfiles());
+      if (AuthSession.instance.role != AppRole.staff) {
+        await _step(
+            'billing pull',
+            result,
+            () async => pullBillingTables(
+                Supabase.instance.client, await DbHelper.instance.db, result));
+      }
       try {
         result.pending = await _pendingCount();
       } catch (_) {}
@@ -139,6 +145,7 @@ class SyncService {
 
   Future<void> _step(
       String name, SyncResult r, Future<void> Function() body) async {
+    final elapsed = Stopwatch()..start();
     try {
       await body();
     } catch (e, st) {
@@ -146,6 +153,8 @@ class SyncService {
       if (kDebugMode) debugPrintStack(stackTrace: st, maxFrames: 5);
       if (classifyError(e) == SyncErrorType.offline) r.offline = true;
       r.errors.add('$name: ${_describe(e)}');
+    } finally {
+      debugPrint('[sync] $name took ${elapsed.elapsedMilliseconds} ms');
     }
   }
 
@@ -165,15 +174,19 @@ class SyncService {
   Future<void> push() async {
     final result = SyncResult();
     await _pushImpl(result);
-    await pushBillingTables(
-        Supabase.instance.client, await DbHelper.instance.db, result);
+    if (AuthSession.instance.role != AppRole.staff) {
+      await pushBillingTables(
+          Supabase.instance.client, await DbHelper.instance.db, result);
+    }
   }
 
   Future<void> pull() async {
     final result = SyncResult();
     await _pullImpl(result);
-    await pullBillingTables(
-        Supabase.instance.client, await DbHelper.instance.db, result);
+    if (AuthSession.instance.role != AppRole.staff) {
+      await pullBillingTables(
+          Supabase.instance.client, await DbHelper.instance.db, result);
+    }
   }
 
   Future<void> replayOutbox() => _replayImpl(SyncResult());
@@ -331,6 +344,7 @@ class SyncService {
     Database db,
     SyncResult result,
   ) async {
+    result._knownBillingRows.clear();
     for (final (table, push) in [
       ('wholesalers', _pushBillingWholesalers),
       ('bills', _pushBillingBills),
@@ -409,8 +423,11 @@ class SyncService {
     SupabaseClient client,
     String table,
     String id,
+    SyncResult result,
   ) async {
+    if (result._knownBillingRows.contains((table, id))) return true;
     final rows = await client.from(table).select('id').eq('id', id).limit(1);
+    if (rows.isNotEmpty) result._knownBillingRows.add((table, id));
     return rows.isNotEmpty;
   }
 
@@ -483,6 +500,7 @@ class SyncService {
                 client,
                 'wholesalers',
                 wholesalerRemoteId,
+                result,
               )) {
             _billingDeferred(result, 'bills', row['id'], 'its wholesaler');
             continue;
@@ -540,7 +558,8 @@ class SyncService {
         final billRemoteId =
             bills.isEmpty ? null : bills.single['remote_id'] as String?;
         if (billRemoteId == null ||
-            !await _remoteBillingRowExists(client, 'bills', billRemoteId)) {
+            !await _remoteBillingRowExists(
+                client, 'bills', billRemoteId, result)) {
           _billingDeferred(result, 'bill_items', row['id'], 'its bill');
           continue;
         }
@@ -558,7 +577,8 @@ class SyncService {
         final bangleRemoteId =
             bangles.isEmpty ? null : bangles.single['remote_id'] as String?;
         if (bangleRemoteId == null ||
-            !await _remoteBillingRowExists(client, 'bangles', bangleRemoteId)) {
+            !await _remoteBillingRowExists(
+                client, 'bangles', bangleRemoteId, result)) {
           _billingDeferred(result, 'bill_items', row['id'], 'its bangle');
           continue;
         }
@@ -595,7 +615,8 @@ class SyncService {
       try {
         final id = await _ensureBillingRemoteId(db, 'payments', row);
         final deleted = _isBillingDeleted(row);
-        final exists = await _remoteBillingRowExists(client, 'payments', id);
+        final exists =
+            await _remoteBillingRowExists(client, 'payments', id, result);
 
         final wholesalerId = row['wholesaler_id'] as int?;
         final wholesalers = wholesalerId == null
@@ -615,6 +636,7 @@ class SyncService {
               client,
               'wholesalers',
               wholesalerRemoteId,
+              result,
             )) {
           _billingDeferred(result, 'payments', row['id'], 'its wholesaler');
           continue;
@@ -633,7 +655,8 @@ class SyncService {
           billRemoteId =
               bills.isEmpty ? null : bills.single['remote_id'] as String?;
           if (billRemoteId == null ||
-              !await _remoteBillingRowExists(client, 'bills', billRemoteId)) {
+              !await _remoteBillingRowExists(
+                  client, 'bills', billRemoteId, result)) {
             _billingDeferred(result, 'payments', row['id'], 'its bill');
             continue;
           }
@@ -931,6 +954,7 @@ class SyncService {
         whereArgs: [remoteId],
       );
       await db.delete('outbox', where: 'id = ?', whereArgs: [outboxId]);
+      r.changedTables.add('bangles');
       r.notices.add(
         'Server stock is $serverSets sets and $serverBoxes boxes; the refused sale was not synced.',
       );
@@ -984,7 +1008,7 @@ class SyncService {
     }
     debugPrint('[sync] pull ${remote.length} rows');
     if (remote.isEmpty) {
-      await _pullBoxInventory(client, db);
+      await _pullBoxInventory(client, db, r);
       return;
     }
 
@@ -1047,18 +1071,18 @@ class SyncService {
         final dirty = (local['is_dirty'] as int? ?? 0) == 1;
 
         if (dirty) {
-          // Keep this phone's unsent edits, but follow the server for stock.
-          await txn.update(
-            'bangles',
-            {
-              'quantity': shownQty,
-              'sets': shownSets,
-              'boxes': shownBoxes,
-              if (hasLsq) 'last_server_quantity': serverQty,
-            },
-            where: 'id = ?',
-            whereArgs: [local['id']],
-          );
+          // Preserve pending edits while applying the server's stock count.
+          final counts = {
+            'quantity': shownQty,
+            'sets': shownSets,
+            'boxes': shownBoxes,
+            if (hasLsq) 'last_server_quantity': serverQty,
+          };
+          if (!_sameValues(local, counts)) {
+            await txn.update('bangles', counts,
+                where: 'id = ?', whereArgs: [local['id']]);
+            received++;
+          }
           continue;
         }
 
@@ -1071,43 +1095,44 @@ class SyncService {
             photo != null &&
             photo != oldRemote;
 
-        await txn.update(
-          'bangles',
-          {
-            'type': row['type'],
-            'color': row['color'],
-            'size': row['size'],
-            'unit': row['unit'],
-            'description': row['description'],
-            'image_remote_path': photo,
-            // Never copy another phone's file path. Only forget our own copy
-            // when the cloud photo really changed, so it downloads again.
-            if (photoChanged) 'imagePath': null,
-            'image_embedding': embedding,
-            'quantity': shownQty,
-            'sets': shownSets,
-            'boxes': shownBoxes,
-            if (hasLsq) 'last_server_quantity': serverQty,
-            if (row['added_by'] != null) 'added_by': row['added_by'],
-            'updated_at': updatedMs,
-            'is_deleted': isDeleted ? 1 : 0,
-          },
-          where: 'id = ?',
-          whereArgs: [local['id']],
-        );
+        final values = <String, Object?>{
+          'type': row['type'],
+          'color': row['color'],
+          'size': row['size'],
+          'unit': row['unit'],
+          'description': row['description'],
+          'image_remote_path': photo,
+          // Never copy another phone's file path. Only forget our own copy
+          // when the cloud photo really changed, so it downloads again.
+          if (photoChanged) 'imagePath': null,
+          'image_embedding': embedding,
+          'quantity': shownQty,
+          'sets': shownSets,
+          'boxes': shownBoxes,
+          if (hasLsq) 'last_server_quantity': serverQty,
+          if (row['added_by'] != null) 'added_by': row['added_by'],
+          'updated_at': updatedMs,
+          'is_deleted': isDeleted ? 1 : 0,
+        };
+        if (_sameValues(local, values)) continue;
+        await txn.update('bangles', values,
+            where: 'id = ?', whereArgs: [local['id']]);
         received++;
       }
 
       // Saved in the same transaction: only after the whole merge worked.
-      await txn.insert(
-        'sync_state',
-        {'table_name': 'bangles', 'last_synced_at': maxUpdated},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      if (maxUpdated > last) {
+        await txn.insert(
+          'sync_state',
+          {'table_name': 'bangles', 'last_synced_at': maxUpdated},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
     });
 
+    if (received > 0) r.changedTables.add('bangles');
     r.received += received;
-    await _pullBoxInventory(client, db);
+    await _pullBoxInventory(client, db, r);
   }
 
   Future<void> pullBillingTables(
@@ -1130,6 +1155,7 @@ class SyncService {
         final last =
             state.isEmpty ? 0 : state.single['last_synced_at'] as int? ?? 0;
         final rows = await _fetchBillingRows(client, table, last);
+        if (rows.isEmpty) return;
         final issues = result.errors.length + result.warnings.length;
         await db.transaction((txn) async {
           await apply(txn, rows, result);
@@ -1154,7 +1180,19 @@ class SyncService {
     }
     if (result.errors.length == errorsBefore &&
         result.warnings.length == warningsBefore) {
-      await db.transaction((txn) => DbHelper.backfillBillReceipts(txn));
+      final pending = await db.query('receipt_repairs');
+      if (pending.isNotEmpty) {
+        await db.transaction((txn) async {
+          for (final row in pending) {
+            final id = row['bill_id'] as int;
+            await DbHelper.backfillBillReceipts(txn,
+                billId: id, imported: true);
+            await txn.delete('receipt_repairs',
+                where: 'bill_id = ?', whereArgs: [id]);
+          }
+        });
+        result.changedTables.add('payments');
+      }
     }
   }
 
@@ -1215,6 +1253,13 @@ class SyncService {
           'is_deleted': row['deleted_at'] == null ? 0 : 1,
           'deleted_at': _billingDateMs(row['deleted_at']),
         };
+        if (existing.isNotEmpty && _sameValues(existing.single, values)) {
+          if (values['deleted_at'] != null) continue;
+          // A prior pull may have saved the wholesaler before its bill picker entry failed.
+          final linked = await db.query('bill_customers',
+              where: 'wholesaler_id = ?', whereArgs: [existing.single['id']], limit: 1);
+          if (linked.isNotEmpty && ['name','firm_name','gst_no','phone','address'].every((key) => linked.single[key] == values[key])) continue;
+        }
         final int localId;
         if (existing.isEmpty) {
           localId = await db.insert('wholesalers', values);
@@ -1251,6 +1296,7 @@ class SyncService {
                 conflictAlgorithm: ConflictAlgorithm.ignore);
           }
         }
+        result.changedTables.add('wholesalers');
         result.received++;
       } catch (error) {
         _billingRowFailure(result, 'wholesalers', row['id'], 'pull', error);
@@ -1370,9 +1416,14 @@ class SyncService {
           'is_deleted': row['deleted_at'] == null ? 0 : 1,
           'deleted_at': _billingDateMs(row['deleted_at']),
         };
+        if (existing.isNotEmpty && _sameValues(existing.single, values)) {
+          continue;
+        }
+        final int localBillId;
         if (existing.isEmpty) {
-          await db.insert('local_bills', values);
+          localBillId = await db.insert('local_bills', values);
         } else {
+          localBillId = existing.single['id'] as int;
           await db.update(
             'local_bills',
             values,
@@ -1380,6 +1431,13 @@ class SyncService {
             whereArgs: [existing.single['id']],
           );
         }
+        if ((values['paid_amount'] as double) > 0 &&
+            wholesalerId != null &&
+            values['deleted_at'] == null) {
+          await db.insert('receipt_repairs', {'bill_id': localBillId},
+              conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+        result.changedTables.add('local_bills');
         result.received++;
       } catch (error) {
         _billingRowFailure(result, 'bills', row['id'], 'pull', error);
@@ -1449,6 +1507,9 @@ class SyncService {
           'is_deleted': row['deleted_at'] == null ? 0 : 1,
           'deleted_at': _billingDateMs(row['deleted_at']),
         };
+        if (existing.isNotEmpty && _sameValues(existing.single, values)) {
+          continue;
+        }
         if (existing.isEmpty) {
           await db.insert('local_bill_items', values);
         } else {
@@ -1459,6 +1520,7 @@ class SyncService {
             whereArgs: [existing.single['id']],
           );
         }
+        result.changedTables.add('local_bill_items');
         result.received++;
       } catch (error) {
         _billingRowFailure(result, 'bill_items', row['id'], 'pull', error);
@@ -1523,6 +1585,9 @@ class SyncService {
           'is_deleted': row['deleted_at'] == null ? 0 : 1,
           'deleted_at': _billingDateMs(row['deleted_at']),
         };
+        if (existing.isNotEmpty && _sameValues(existing.single, values)) {
+          continue;
+        }
         if (existing.isEmpty) {
           await db.insert('payments', values);
         } else {
@@ -1533,6 +1598,14 @@ class SyncService {
             whereArgs: [existing.single['id']],
           );
         }
+        if (existing.isNotEmpty &&
+            existing.single['bill_id'] != billId &&
+            existing.single['bill_id'] != null) {
+          await db.insert(
+              'receipt_repairs', {'bill_id': existing.single['bill_id']},
+              conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+        result.changedTables.add('payments');
         result.received++;
       } catch (error) {
         _billingRowFailure(result, 'payments', row['id'], 'pull', error);
@@ -1540,44 +1613,54 @@ class SyncService {
     }
   }
 
-  Future<void> _pullBoxInventory(SupabaseClient client, Database db) async {
-    final rows = await client.from('box_inventory').select();
-    for (final row in rows) {
-      final bangleRemoteId = row['bangle_id'] as String;
-      final bangleRows = await db.query(
-        'bangles',
-        columns: ['id'],
-        where: 'remote_id = ? AND is_deleted = 0',
-        whereArgs: [bangleRemoteId],
-        limit: 1,
-      );
-      if (bangleRows.isEmpty) continue;
-      final groupId = row['id'] as String;
-      final local = await db.query(
-        'box_inventory',
-        where: 'remote_id = ?',
-        whereArgs: [groupId],
-        limit: 1,
-      );
-      if (local.isNotEmpty && (local.single['is_dirty'] as int? ?? 0) == 1) {
-        continue;
-      }
-      await db.insert(
-        'box_inventory',
-        {
-          'id': groupId,
-          'remote_id': groupId,
-          'bangle_id': bangleRows.single['id'],
-          'sealed_boxes': row['sealed_boxes'],
-          'configured': row['configured'] == true ? 1 : 0,
-          'recipe_json': jsonEncode(row['recipe'] ?? []),
-          'open_boxes_json': jsonEncode(row['open_boxes'] ?? []),
-          'updated_at': _ms(row['updated_at']),
-          'is_dirty': 0,
-          'is_deleted': 0,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+  bool _sameValues(Map<String, Object?> local, Map<String, Object?> incoming) =>
+      incoming.entries.every((entry) => local[entry.key] == entry.value);
+
+  Future<void> _pullBoxInventory(
+      SupabaseClient client, Database db, SyncResult result) async {
+    // Some writers supply a device timestamp. Page the snapshot until all writers use a server clock.
+    const pageSize = 200;
+    for (var offset = 0;; offset += pageSize) {
+      final rows = await client
+          .from('box_inventory')
+          .select()
+          .order('id')
+          .range(offset, offset + pageSize - 1);
+      if (rows.isEmpty) break;
+      await db.transaction((txn) async {
+        for (final row in rows) {
+          final groupId = row['id'] as String;
+          final local = await txn.query('box_inventory',
+              where: 'remote_id = ?', whereArgs: [groupId], limit: 1);
+          if (local.isNotEmpty && local.single['is_dirty'] == 1) continue;
+          final parent = await txn.query('bangles',
+              columns: ['id'],
+              where: 'remote_id = ? AND is_deleted = 0',
+              whereArgs: [row['bangle_id']],
+              limit: 1);
+          if (parent.isEmpty) continue;
+          final values = {
+            'remote_id': groupId,
+            'bangle_id': parent.single['id'],
+            'sealed_boxes': row['sealed_boxes'],
+            'configured': row['configured'] == true ? 1 : 0,
+            'recipe_json': jsonEncode(row['recipe'] ?? []),
+            'open_boxes_json': jsonEncode(row['open_boxes'] ?? []),
+            'updated_at': _ms(row['updated_at']),
+            'is_dirty': 0,
+            'is_deleted': 0,
+          };
+          if (local.isEmpty) {
+            await txn.insert('box_inventory', {'id': groupId, ...values});
+          } else {
+            if (_sameValues(local.single, values)) continue;
+            await txn.update('box_inventory', values,
+                where: 'id = ?', whereArgs: [local.single['id']]);
+          }
+          result.changedTables.add('box_inventory');
+        }
+      });
+      if (rows.length < pageSize) break;
     }
   }
 
@@ -1622,11 +1705,13 @@ class SyncService {
     final client = Supabase.instance.client;
     final db = await DbHelper.instance.db;
     final rows = await client.from('profiles').select('id, username');
+    if (rows.isEmpty) return;
+    final batch = db.batch();
     for (final r in rows) {
-      await db.insert(
-          'profiles_cache', {'id': r['id'], 'username': r['username']},
+      batch.insert('profiles_cache', {'id': r['id'], 'username': r['username']},
           conflictAlgorithm: ConflictAlgorithm.replace);
     }
+    await batch.commit(noResult: true);
   }
 
   Future<String?> usernameFor(String? id) async {
@@ -1639,7 +1724,17 @@ class SyncService {
   }
 
   /// Returns the saved file path, or null if the download failed.
-  Future<String?> downloadPhoto(String remotePath) async {
+  final _photoDownloads = <String, Future<String?>>{};
+
+  Future<String?> downloadPhoto(String remotePath) =>
+      _photoDownloads.putIfAbsent(
+        remotePath,
+        () => _downloadPhoto(remotePath).whenComplete(() {
+          _photoDownloads.remove(remotePath);
+        }),
+      );
+
+  Future<String?> _downloadPhoto(String remotePath) async {
     try {
       final bytes = await Supabase.instance.client.storage
           .from('bangle-images')

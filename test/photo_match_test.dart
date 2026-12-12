@@ -47,7 +47,9 @@ void main() {
     }
 
     final query = await mockEmbed(queryPhoto);
-    final all = await rankStockMatches(query, kAllTypes, embedFile: mockEmbed);
+    final session = PhotoMatchSession();
+    final all = await rankStockMatches(query, kAllTypes,
+        embedFile: mockEmbed, session: session);
     expect(all.matches, hasLength(8));
     expect(all.matches.first.bangle.id, samePhoto);
     expect(all.matches.first.score, greaterThanOrEqualTo(0.85));
@@ -58,7 +60,8 @@ void main() {
           all.matches[i - 1].score, greaterThanOrEqualTo(all.matches[i].score));
     }
 
-    final churi = await rankStockMatches(query, 'Churi', embedFile: mockEmbed);
+    final churi = await rankStockMatches(query, 'Churi',
+        embedFile: mockEmbed, session: session);
     expect(
         churi.matches.map((match) => match.bangle.id), [samePhoto, sameType]);
     expect(churi.matches.first.score, all.matches.first.score);

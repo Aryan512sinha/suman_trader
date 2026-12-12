@@ -60,7 +60,7 @@ void main() {
     final db = await DbHelper.instance.db;
     addTearDown(db.close);
 
-    expect(await db.getVersion(), 19);
+    expect(await db.getVersion(), 20);
     final stock = (await db.query('bangles')).single;
     expect(stock['sets'], 7);
     expect(stock['boxes'], 3);

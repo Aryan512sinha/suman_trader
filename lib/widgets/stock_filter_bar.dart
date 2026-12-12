@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:image_picker/image_picker.dart';
@@ -16,11 +17,13 @@ class StockFilterBar extends StatefulWidget {
     required this.onTypeChanged,
     required this.matching,
     required this.onMatchesChanged,
+    this.stockSnapshot,
     this.search = '',
     this.color = 'All',
     this.size = 'All',
   });
 
+  final Object? stockSnapshot;
   final String type;
   final ValueChanged<String> onTypeChanged;
   final bool matching;
@@ -33,7 +36,13 @@ class StockFilterBar extends StatefulWidget {
   State<StockFilterBar> createState() => _StockFilterBarState();
 }
 
-class _StockFilterBarState extends State<StockFilterBar> {
+class _StockFilterBarState extends State<StockFilterBar>
+    with AutomaticKeepAliveClientMixin {
+  PhotoMatchSession? _session;
+
+  @override
+  bool get wantKeepAlive => true;
+
   bool _busy = false;
   String? _photoPath;
   List<double>? _queryEmbedding;
@@ -42,13 +51,16 @@ class _StockFilterBarState extends State<StockFilterBar> {
   @override
   void didUpdateWidget(covariant StockFilterBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.stockSnapshot != widget.stockSnapshot) _session = null;
     if (oldWidget.matching && !widget.matching) {
       _request++;
+      _session = null;
       _queryEmbedding = null;
       _photoPath = null;
       _busy = false;
     } else if (_queryEmbedding != null &&
-        (oldWidget.type != widget.type ||
+        (oldWidget.stockSnapshot != widget.stockSnapshot ||
+            oldWidget.type != widget.type ||
             oldWidget.search != widget.search ||
             oldWidget.color != widget.color ||
             oldWidget.size != widget.size)) {
@@ -92,6 +104,7 @@ class _StockFilterBarState extends State<StockFilterBar> {
       request = ++_request;
       setState(() {
         _photoPath = photo.path;
+        _session = null;
         _queryEmbedding = null;
       });
       widget.onMatchesChanged(const []);
@@ -114,13 +127,20 @@ class _StockFilterBarState extends State<StockFilterBar> {
     setState(() => _busy = true);
     try {
       final result = await rankStockMatches(_queryEmbedding!, widget.type,
-          search: widget.search, color: widget.color, size: widget.size);
+          search: widget.search,
+          color: widget.color,
+          size: widget.size,
+          session: _session ??= PhotoMatchSession());
+      if (result.generatedEmbeddings) {
+        unawaited(syncGeneratedEmbeddings((message) {
+          if (mounted) _message(message);
+        }));
+      }
       if (!mounted || request != _request) return;
       widget.onMatchesChanged(result.matches);
       final warning = [
         if (result.unavailable > 0)
           '${result.unavailable} stock photo(s) could not be compared.',
-        if (result.syncError != null) 'Cloud sync failed: ${result.syncError}',
       ].join(' ');
       if (warning.isNotEmpty) _message(warning);
     } catch (error) {
@@ -136,91 +156,94 @@ class _StockFilterBarState extends State<StockFilterBar> {
       .showSnackBar(SnackBar(content: Text(message)));
 
   @override
-  Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: SizedBox(
-                  height: STTokens.searchFieldHeight,
-                  child: InputDecorator(
-                    decoration: const InputDecoration(
-                      labelText: 'Bangle type',
-                      floatingLabelBehavior: FloatingLabelBehavior.always,
-                      contentPadding:
-                          EdgeInsets.symmetric(horizontal: STTokens.space12),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        value: widget.type,
-                        isExpanded: true,
-                        isDense: true,
-                        onChanged: (value) {
-                          if (value != null) widget.onTypeChanged(value);
-                        },
-                        items: [
-                          for (final type in [kAllTypes, ...kBangleTypes])
-                            DropdownMenuItem(value: type, child: Text(type)),
-                        ],
-                      ),
-                    ),
+  Widget build(BuildContext context) {
+    super.build(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: SizedBox(
+                height: STTokens.searchFieldHeight,
+                child: InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Bangle type',
+                    floatingLabelBehavior: FloatingLabelBehavior.always,
+                    contentPadding:
+                        EdgeInsets.symmetric(horizontal: STTokens.space12),
                   ),
-                ),
-              ),
-              const SizedBox(width: STTokens.space8),
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: _busy ? null : _pickPhoto,
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, STTokens.searchFieldHeight),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: STTokens.space8),
-                  ),
-                  child: const FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.camera_alt_outlined, size: 18),
-                        SizedBox(width: STTokens.space8),
-                        Text('Find by photo'),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: widget.type,
+                      isExpanded: true,
+                      isDense: true,
+                      onChanged: (value) {
+                        if (value != null) widget.onTypeChanged(value);
+                      },
+                      items: [
+                        for (final type in [kAllTypes, ...kBangleTypes])
+                          DropdownMenuItem(value: type, child: Text(type)),
                       ],
                     ),
                   ),
                 ),
               ),
-            ],
-          ),
-          if (_busy) const LinearProgressIndicator(),
-          if (_photoPath case final path?)
-            Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(STTokens.radiusSm),
-                  child: Image.file(File(path),
-                      width: 44,
-                      height: 44,
-                      fit: BoxFit.cover,
-                      semanticLabel: 'Query photo',
-                      errorBuilder: (_, __, ___) => const SizedBox.square(
-                          dimension: 44,
-                          child: Icon(Icons.broken_image_outlined))),
+            ),
+            const SizedBox(width: STTokens.space8),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: _busy ? null : _pickPhoto,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, STTokens.searchFieldHeight),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: STTokens.space8),
                 ),
-                const SizedBox(width: STTokens.space8),
-                Flexible(
-                  child: InputChip(
-                    label: const Text('Closest matches',
-                        overflow: TextOverflow.ellipsis),
-                    deleteButtonTooltipMessage: 'Clear photo match',
-                    onDeleted: () => widget.onMatchesChanged(null),
+                child: const FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.camera_alt_outlined, size: 18),
+                      SizedBox(width: STTokens.space8),
+                      Text('Find by photo'),
+                    ],
                   ),
                 ),
-                TextButton(
-                    onPressed: _busy ? null : _pickPhoto,
-                    child: const Text('Retake')),
-              ],
+              ),
             ),
-        ],
-      );
+          ],
+        ),
+        if (_busy) const LinearProgressIndicator(),
+        if (_photoPath case final path?)
+          Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(STTokens.radiusSm),
+                child: Image.file(File(path),
+                    width: 44,
+                    height: 44,
+                    fit: BoxFit.cover,
+                    semanticLabel: 'Query photo',
+                    errorBuilder: (_, __, ___) => const SizedBox.square(
+                        dimension: 44,
+                        child: Icon(Icons.broken_image_outlined))),
+              ),
+              const SizedBox(width: STTokens.space8),
+              Flexible(
+                child: InputChip(
+                  label: const Text('Closest matches',
+                      overflow: TextOverflow.ellipsis),
+                  deleteButtonTooltipMessage: 'Clear photo match',
+                  onDeleted: () => widget.onMatchesChanged(null),
+                ),
+              ),
+              TextButton(
+                  onPressed: _busy ? null : _pickPhoto,
+                  child: const Text('Retake')),
+            ],
+          ),
+      ],
+    );
+  }
 }

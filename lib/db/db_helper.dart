@@ -12,14 +12,33 @@ import '../services/billing_calculations.dart';
 class DbHelper {
   DbHelper._();
   static final DbHelper instance = DbHelper._();
-  Database? _db;
+  Future<Database>? _opening;
 
   static String dbName = 'bangles.db';
 
-  Future<Database> get db async {
-    _db ??= await openDatabase(
+  Future<Database> get db => _opening ??= _open();
+
+  Future<Database> _open() async {
+    try {
+      return await _openDatabase();
+    } catch (_) {
+      _opening = null;
+      rethrow;
+    }
+  }
+
+  Future<Database> _openDatabase() async {
+    return openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 19,
+      version: 20,
+      onOpen: (d) async {
+        await d.execute(
+          'CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, delta_sets INTEGER NOT NULL DEFAULT 0, delta_boxes INTEGER NOT NULL DEFAULT 0, created_at INTEGER, attempts INTEGER DEFAULT 0)',
+        );
+        await d.execute(
+          'CREATE TABLE IF NOT EXISTS profiles_cache(id TEXT PRIMARY KEY, username TEXT)',
+        );
+      },
       onCreate: (d, v) async {
         await d.execute('''
           CREATE TABLE bangles(
@@ -45,6 +64,7 @@ class DbHelper {
         await _createWholesalersAndPaymentsTables(d);
         await _upgradeBillingSchema(d);
         await _upgradeBillingSync(d);
+        await _upgradeLedgerQueries(d);
       },
       onUpgrade: (d, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createAdminTable(d);
@@ -195,11 +215,26 @@ class DbHelper {
         }
         if (oldVersion < 18) await _upgradeBillingSync(d);
         if (oldVersion < 19) await _ensureOpeningDue(d);
+        if (oldVersion < 20) await _upgradeLedgerQueries(d);
       },
     );
-    await _db!.execute(
-        '''CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, created_at INTEGER, attempts INTEGER DEFAULT 0)''');
-    return _db!;
+  }
+
+  static Future<void> _upgradeLedgerQueries(Database d) async {
+    await d.execute(
+        'CREATE INDEX IF NOT EXISTS idx_payments_period ON payments(paid_on) WHERE deleted_at IS NULL');
+    await d.execute(
+        'CREATE INDEX IF NOT EXISTS idx_payments_bill ON payments(bill_id)');
+    await d.execute(
+        'CREATE INDEX IF NOT EXISTS idx_payments_wholesaler ON payments(wholesaler_id) WHERE deleted_at IS NULL');
+    await d.execute(
+        'CREATE INDEX IF NOT EXISTS idx_bills_wholesaler ON local_bills(wholesaler_id) WHERE deleted_at IS NULL');
+    await d.execute(
+        'CREATE TABLE IF NOT EXISTS receipt_repairs(bill_id INTEGER PRIMARY KEY)');
+    await d.execute(
+        '''INSERT OR IGNORE INTO receipt_repairs SELECT b.id FROM local_bills b
+      WHERE b.deleted_at IS NULL AND b.paid_amount > 0 AND b.wholesaler_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.bill_id = b.id)''');
   }
 
   static double _roundCurrency(double value) => (value * 100).round() / 100;
@@ -494,6 +529,7 @@ class DbHelper {
   static Future<void> backfillBillReceipts(
     DatabaseExecutor d, {
     int? billId,
+    bool imported = false,
   }) async {
     final bills = await d.rawQuery('''
       SELECT b.id, b.remote_id, b.wholesaler_id, b.paid_amount,
@@ -501,9 +537,9 @@ class DbHelper {
       FROM local_bills b
       WHERE b.deleted_at IS NULL AND b.paid_amount > 0
         AND b.wholesaler_id IS NOT NULL
-        AND (? IS NULL OR b.id = ?)
+        AND ${billId == null ? '1' : 'b.id = ?'}
         AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.bill_id = b.id)
-    ''', [billId, billId]);
+    ''', [if (billId != null) billId]);
     for (final bill in bills) {
       final remoteId = bill['remote_id'] as String? ?? _uuid();
       if (bill['remote_id'] == null) {
@@ -524,7 +560,7 @@ class DbHelper {
         'paid_on': bill['created_at'],
         'created_at': bill['created_at'],
         'updated_at': bill['created_at'],
-        'is_backfilled': billId == null ? 1 : 0,
+        'is_backfilled': billId == null || imported ? 1 : 0,
         'is_dirty': 1,
       });
     }
@@ -538,31 +574,66 @@ class DbHelper {
           AND (p.bill_id IS NULL OR (b.id IS NOT NULL AND b.deleted_at IS NULL))
       ''');
 
+  Future<IncomeTotals> getIncomeTotals(
+      DateTime selected, IncomePeriod period) async {
+    final month = period == IncomePeriod.year ? 1 : selected.month;
+    final day = period == IncomePeriod.day ? selected.day : 1;
+    final start = DateTime.utc(selected.year, month, day);
+    final end = switch (period) {
+      IncomePeriod.day => DateTime.utc(selected.year, month, day + 1),
+      IncomePeriod.month => DateTime.utc(selected.year, month + 1),
+      IncomePeriod.year => DateTime.utc(selected.year + 1),
+    };
+    final row = (await (await db).rawQuery('''
+      SELECT COALESCE(SUM(CASE WHEN p.mode = 'online' THEN p.amount ELSE 0 END),0) AS online,
+        COALESCE(SUM(CASE WHEN p.mode = 'online' THEN 0 ELSE p.amount END),0) AS cash
+      FROM payments p LEFT JOIN local_bills b ON b.id = p.bill_id
+      WHERE p.deleted_at IS NULL AND p.paid_on >= ? AND p.paid_on < ?
+        AND (p.bill_id IS NULL OR (b.id IS NOT NULL AND b.deleted_at IS NULL))
+    ''', [kolkataMidnight(start), kolkataMidnight(end)])).single;
+    return IncomeTotals(
+        online: (row['online'] as num).toDouble(),
+        cash: (row['cash'] as num).toDouble());
+  }
+
+  static const _wholesalerBalances = '''
+    SELECT w.id, w.opening_due, COALESCE((
+      SELECT SUM(b.total) FROM local_bills b WHERE b.wholesaler_id=w.id AND b.deleted_at IS NULL
+    ),0) AS billed, COALESCE((
+      SELECT SUM(p.amount) FROM payments p LEFT JOIN local_bills b ON b.id=p.bill_id
+      WHERE p.wholesaler_id=w.id AND p.deleted_at IS NULL AND
+        (p.bill_id IS NULL OR (b.wholesaler_id=w.id AND b.deleted_at IS NULL))
+    ),0) AS paid FROM wholesalers w WHERE w.deleted_at IS NULL
+  ''';
+
+  WholesalerTotals _balanceFromRow(Map<String, Object?> row) {
+    final paid = (row['paid'] as num).toDouble();
+    final balance = (row['opening_due'] as num) + (row['billed'] as num) - paid;
+    return WholesalerTotals(
+        paid: paid, due: max(0, _roundCurrency(balance.toDouble())));
+  }
+
   Future<Map<int, WholesalerTotals>> getWholesalerTotals(
     Iterable<Map<String, Object?>> wholesalers,
   ) async {
-    final d = await db;
+    final ids = wholesalers.map((w) => w['id']).toList();
     final totals = <int, WholesalerTotals>{};
-    for (final wholesaler in wholesalers) {
-      final id = wholesaler['id'] as int;
-      final bills = await d.query('local_bills',
-          where: 'wholesaler_id = ? AND deleted_at IS NULL', whereArgs: [id]);
-      final payments = await d.query('payments',
-          where: 'wholesaler_id = ? AND deleted_at IS NULL', whereArgs: [id]);
-      totals[id] = calculateWholesalerTotals(
-        openingDue: (wholesaler['opening_due'] as num?)?.toDouble() ?? 0,
-        bills: bills,
-        payments: payments,
-      );
+    final d = await db;
+    for (var i = 0; i < ids.length; i += 500) {
+      final chunk = ids.sublist(i, min(i + 500, ids.length));
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final rows = await d.rawQuery(
+          '$_wholesalerBalances AND w.id IN ($placeholders)', chunk);
+      for (final row in rows) {
+        totals[row['id'] as int] = _balanceFromRow(row);
+      }
     }
     return totals;
   }
 
   Future<double> getOutstandingWholesalerDue() async {
-    final wholesalers = await (await db).query('wholesalers',
-        columns: ['id', 'opening_due'], where: 'deleted_at IS NULL');
-    final totals = await getWholesalerTotals(wholesalers);
-    return totals.values.fold<double>(0, (sum, total) => sum + total.due);
+    final rows = await (await db).rawQuery(_wholesalerBalances);
+    return rows.fold<double>(0, (sum, row) => sum + _balanceFromRow(row).due);
   }
 
   Future<List<Map<String, Object?>>> getOutstandingWholesalerBills(
@@ -690,8 +761,21 @@ class DbHelper {
       whereArgs: [bangleId],
       limit: 1,
     );
-    if (rows.isEmpty) return null;
-    final row = rows.single;
+    return rows.isEmpty ? null : _readBoxInventory(rows.single);
+  }
+
+  Future<Map<int, BoxInventory>> getBoxInventories() async {
+    final rows = await (await db).rawQuery('''
+      SELECT boxes.* FROM box_inventory boxes
+      JOIN bangles ON bangles.id = boxes.bangle_id
+      WHERE boxes.is_deleted = 0 AND bangles.is_deleted = 0
+    ''');
+    return {
+      for (final row in rows) row['bangle_id'] as int: _readBoxInventory(row)
+    };
+  }
+
+  BoxInventory _readBoxInventory(Map<String, Object?> row) {
     final recipeJson = jsonDecode(row['recipe_json'] as String) as List;
     final openJson = jsonDecode(row['open_boxes_json'] as String) as List;
     final openBoxes = openJson.map((raw) {
@@ -712,7 +796,7 @@ class DbHelper {
     }).toList();
     return BoxInventory(
       id: row['id'] as String,
-      bangleId: bangleId,
+      bangleId: row['bangle_id'] as int,
       sealedBoxes: row['sealed_boxes'] as int,
       configured: row['configured'] == 1,
       variants: recipeJson
@@ -1610,10 +1694,35 @@ class DbHelper {
     return {'description': bangle['description']};
   }
 
-  Future<List<Bangle>> getAll() async {
+  Future<Bangle?> getStockItem(int id) async {
+    final rows = await (await db)
+        .query('bangles', where: 'id = ? AND is_deleted = 0', whereArgs: [id]);
+    return rows.isEmpty ? null : Bangle.fromMap(rows.single);
+  }
+
+  Future<List<Bangle>> getAll({bool includeEmbeddings = true}) async {
     final d = await db;
     final rows = await d.query('bangles',
-        where: 'is_deleted = 0', orderBy: 'createdAt DESC');
+        columns: includeEmbeddings
+            ? null
+            : const [
+                'id',
+                'imagePath',
+                'image_remote_path',
+                'type',
+                'description',
+                'color',
+                'size',
+                'unit',
+                'quantity',
+                'sets',
+                'boxes',
+                'createdAt',
+                'created_at',
+                'added_by',
+              ],
+        where: 'is_deleted = 0',
+        orderBy: 'createdAt DESC');
     return rows.map(Bangle.fromMap).toList();
   }
 

@@ -148,7 +148,10 @@ void main() {
 
   Future<void> expectIncome(DateTime date, IncomePeriod period,
       {double cash = 0, double online = 0}) async {
-    final totals = await income(date, period);
+    final totals = await DbHelper.instance.getIncomeTotals(date, period);
+    final reference = await income(date, period);
+    expect(totals.cash, reference.cash);
+    expect(totals.online, reference.online);
     expect(totals.cash, cash);
     expect(totals.online, online);
     expect(totals.total, cash + online);
@@ -346,8 +349,13 @@ void main() {
         theme: STTheme.light,
         home: const AdminWholesalersScreen(),
       ));
-      await DbHelper.instance.getOutstandingWholesalerDue();
-      await tester.pumpAndSettle();
+      for (var i = 0;
+          i < 100 && find.text('Existing shop').evaluate().isEmpty;
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+      expect(find.text('Existing shop'), findsOneWidget);
     });
 
     final dueField = find.widgetWithText(TextField, 'Due amount (₹)');
@@ -375,7 +383,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
       await tester.tap(find.text('Record payment'));
-      await DbHelper.instance.getOutstandingWholesalerDue();
+      for (var i = 0; i < 100 && find.text('Cancel').evaluate().isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
       await tester.pumpAndSettle();
     });
     expect(find.text('Due: ₹45.67'), findsOneWidget);
