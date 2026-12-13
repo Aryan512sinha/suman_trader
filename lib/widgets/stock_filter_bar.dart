@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../constants.dart';
 import '../design/st_tokens.dart';
+import '../design/st_widgets.dart';
 import '../services/bangle_embedding_service.dart';
 import '../services/photo_match_service.dart';
 import '../utils/stock_filters.dart';
@@ -18,12 +19,16 @@ class StockFilterBar extends StatefulWidget {
     required this.matching,
     required this.onMatchesChanged,
     this.stockSnapshot,
+    this.inventoryLayout = false,
+    this.staffSearch,
     this.search = '',
     this.color = 'All',
     this.size = 'All',
   });
 
   final Object? stockSnapshot;
+  final bool inventoryLayout;
+  final Widget? staffSearch;
   final String type;
   final ValueChanged<String> onTypeChanged;
   final bool matching;
@@ -73,6 +78,7 @@ class _StockFilterBarState extends State<StockFilterBar>
   Future<void> _pickPhoto() async {
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
+      sheetAnimationStyle: STTokens.sheetMotion(context),
       builder: (sheetContext) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -158,62 +164,77 @@ class _StockFilterBarState extends State<StockFilterBar>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final typePicker = STSelectField<String>(
+      hint: 'Bangle type',
+      value: widget.type,
+      onChanged: (value) {
+        if (value != null) widget.onTypeChanged(value);
+      },
+      items: [
+        for (final type in [kAllTypes, ...kBangleTypes])
+          DropdownMenuItem(value: type, child: Text(type)),
+      ],
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: SizedBox(
-                height: STTokens.searchFieldHeight,
-                child: InputDecorator(
-                  decoration: const InputDecoration(
-                    labelText: 'Bangle type',
-                    floatingLabelBehavior: FloatingLabelBehavior.always,
-                    contentPadding:
-                        EdgeInsets.symmetric(horizontal: STTokens.space12),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: widget.type,
-                      isExpanded: true,
-                      isDense: true,
-                      onChanged: (value) {
-                        if (value != null) widget.onTypeChanged(value);
-                      },
-                      items: [
-                        for (final type in [kAllTypes, ...kBangleTypes])
-                          DropdownMenuItem(value: type, child: Text(type)),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: STTokens.space8),
-            Expanded(
-              child: OutlinedButton(
-                onPressed: _busy ? null : _pickPhoto,
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, STTokens.searchFieldHeight),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: STTokens.space8),
-                ),
-                child: const FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+        if (widget.inventoryLayout) ...[
+          const STSectionLabel('Bangle type'),
+          const SizedBox(height: STTokens.space8),
+          typePicker,
+          const SizedBox(height: STTokens.space12),
+          STDashedCard(
+            padding: const EdgeInsets.all(STTokens.space12),
+            child: Row(
+              children: [
+                const Icon(Icons.camera_alt_outlined, color: STTokens.primary),
+                const SizedBox(width: STTokens.space8),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.camera_alt_outlined, size: 18),
-                      SizedBox(width: STTokens.space8),
-                      Text('Find by photo'),
+                      Text('Find by photo',
+                          style: TextStyle(
+                              fontSize: 15, fontWeight: STTokens.boldWeight)),
+                      Text('Check stock from a picture',
+                          style: TextStyle(
+                              fontSize: STTokens.stockSubtitleSize,
+                              color: STTokens.inkSoft)),
                     ],
                   ),
                 ),
-              ),
+                const SizedBox(width: STTokens.space8),
+                FilledButton(
+                  onPressed: _busy ? null : _pickPhoto,
+                  style:
+                      FilledButton.styleFrom(minimumSize: const Size(64, 40)),
+                  child: const Text('Open'),
+                ),
+              ],
             ),
+          ),
+          if (widget.matching) ...[
+            const SizedBox(height: STTokens.space12),
+            const STSectionLabel('Matching results'),
           ],
-        ),
+        ] else ...[
+          if (widget.staffSearch case final search?) ...[
+            Row(children: [
+              Expanded(child: search),
+              const SizedBox(width: STTokens.space8),
+              SizedBox.square(
+                dimension: STTokens.searchFieldHeight,
+                child: STHeaderAction(
+                  icon: Icons.camera_alt_outlined,
+                  tooltip: 'Find by photo',
+                  onPressed: _busy ? null : _pickPhoto,
+                ),
+              ),
+            ]),
+            const SizedBox(height: STTokens.space8),
+          ],
+          Semantics(label: 'Bangle type', child: typePicker),
+        ],
         if (_busy) const LinearProgressIndicator(),
         if (_photoPath case final path?)
           Row(

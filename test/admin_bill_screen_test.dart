@@ -1,6 +1,7 @@
 import 'package:bangle_stock/db/db_helper.dart';
 import 'package:bangle_stock/design/st_theme.dart';
 import 'package:bangle_stock/design/st_tokens.dart';
+import 'package:bangle_stock/design/st_widgets.dart';
 import 'package:bangle_stock/models/bangle.dart';
 import 'package:bangle_stock/screens/admin/admin_bill_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,7 +50,7 @@ void main() {
     });
 
     expect(find.text('New bill'), findsOneWidget);
-    expect(find.text('Glass · Red · 2.4'), findsOneWidget);
+    expect(find.text('Red · Glass · 2.4'), findsOneWidget);
     expect(find.text('In stock: 8 sets · 3 boxes'), findsOneWidget);
     final create = find.widgetWithText(FilledButton, 'Create bill');
     final buttonPosition = tester.getCenter(create);
@@ -60,12 +61,22 @@ void main() {
 
     await tester.ensureVisible(find.byTooltip('Increase Sets'));
     await tester.tap(find.byTooltip('Increase Sets'));
-    await tester.ensureVisible(find.widgetWithText(TextField, 'Line price'));
-    await tester.enterText(
-        find.widgetWithText(TextField, 'Line price'), '123456');
+    await tester.ensureVisible(find.widgetWithText(TextField, 'Price'));
+    await tester.enterText(find.widgetWithText(TextField, 'Price'), '123456');
     await tester.pumpAndSettle();
-    expect(find.text('Line total ₹1,23,456.00'), findsOneWidget);
+    expect(find.text('Line total ₹1,23,456.00', findRichText: true),
+        findsOneWidget);
     expect(tester.getCenter(create), buttonPosition);
+    addTearDown(tester.view.resetViewInsets);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 275);
+    await tester.pumpAndSettle();
+    final price = find.widgetWithText(TextField, 'Price');
+    await tester.ensureVisible(price);
+    await tester.pumpAndSettle();
+    expect(price.hitTestable(), findsOneWidget);
+    expect(create.hitTestable(), findsOneWidget);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
 
     await tester.ensureVisible(find.text('Retail'));
     await tester.runAsync(() async {
@@ -74,7 +85,14 @@ void main() {
     });
     expect(find.text('Total'), findsOneWidget);
     expect(find.text('Due'), findsNothing);
-    expect(find.text('₹1,23,456.00'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.ancestor(
+            of: find.text('Total'), matching: find.byType(STCard)),
+        matching: find.text('₹1,23,456.00'),
+      ),
+      findsOneWidget,
+    );
     await tester.ensureVisible(find.text('Wholesaler'));
     await tester.runAsync(() async {
       await tester.tap(find.text('Wholesaler'));
@@ -86,7 +104,6 @@ void main() {
     tester.view.viewInsets = FakeViewPadding(
       bottom: 310 * tester.view.devicePixelRatio,
     );
-    addTearDown(tester.view.resetViewInsets);
     await tester.pumpAndSettle();
     expect(find.text('Cancel').hitTestable(), findsOneWidget);
     expect(find.text('Save').hitTestable(), findsOneWidget);

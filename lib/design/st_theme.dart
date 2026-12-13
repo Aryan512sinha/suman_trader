@@ -7,12 +7,12 @@ abstract final class STTheme {
   static ThemeData get light {
     const scheme = ColorScheme.light(
       primary: STTokens.primary,
-      onPrimary: STTokens.surface,
+      onPrimary: STTokens.onPrimary,
       secondary: STTokens.accent,
       onSecondary: STTokens.ink,
       error: STTokens.danger,
       onError: STTokens.surface,
-      surface: STTokens.bg,
+      surface: STTokens.surface,
       onSurface: STTokens.ink,
       surfaceTint: STTokens.transparent,
       primaryContainer: STTokens.primaryTint,
@@ -50,12 +50,16 @@ abstract final class STTheme {
       }),
       colorScheme: scheme,
       fontFamily: STTokens.bodyFont,
-      scaffoldBackgroundColor: STTokens.bg,
+      scaffoldBackgroundColor: STTokens.background,
       canvasColor: STTokens.surface,
       cardColor: STTokens.surface,
       appBarTheme: const AppBarTheme(
         backgroundColor: STTokens.surface,
         foregroundColor: STTokens.ink,
+        surfaceTintColor: STTokens.transparent,
+      ),
+      cardTheme: const CardThemeData(
+        color: STTokens.surface,
         surfaceTintColor: STTokens.transparent,
       ),
       inputDecorationTheme: InputDecorationTheme(

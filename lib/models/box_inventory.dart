@@ -54,6 +54,12 @@ class BoxInventory {
 
   int get totalOpenBoxes => openBoxes.length;
 
+  int availableFor(BoxVariant variant, {int reservedBoxes = 0}) {
+    final unreserved = sealedBoxes - reservedBoxes;
+    return remainingFor(variant) +
+        (unreserved > 0 ? unreserved * variant.setsPerBox : 0);
+  }
+
   int remainingFor(BoxVariant variant) => openBoxes.fold<int>(
         0,
         (sum, box) =>

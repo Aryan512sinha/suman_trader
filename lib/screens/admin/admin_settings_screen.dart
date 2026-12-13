@@ -1,10 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/st_widgets.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/staff_accounts_card.dart';
 import '../../services/admin_auth_service.dart';
-import '../auth/login_screen.dart';
-import '../../state/auth_session.dart';
+import 'shop_details_screen.dart';
 
 /// Change username / password and log out. Session stays active on success.
 class AdminSettingsScreen extends StatefulWidget {
@@ -88,14 +88,6 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
     }
   }
 
-  void _logout() {
-    AuthSession.instance.logout();
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
-      (route) => false,
-    );
-  }
-
   Widget _field({
     required String label,
     required TextEditingController controller,
@@ -136,14 +128,16 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.cream,
-      appBar: AppBar(
-        backgroundColor: AppColors.darkGreen,
-        foregroundColor: Colors.white,
-        title: const Text('Settings'),
+      appBar: const STHeader(
+        eyebrow: 'Admin',
+        showBack: true,
+        title: 'Settings',
       ),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
+          const STSectionLabel('Account'),
+          const SizedBox(height: 8),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -157,8 +151,8 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
                     label: 'Current password',
                     controller: _userPassController,
                     obscure: _obscureCurrent,
-                    onToggle: () => setState(
-                        () => _obscureCurrent = !_obscureCurrent),
+                    onToggle: () =>
+                        setState(() => _obscureCurrent = !_obscureCurrent),
                   ),
                   _field(
                     label: 'New username',
@@ -186,22 +180,21 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
                     label: 'Current password',
                     controller: _currentPassController,
                     obscure: _obscureCurrent,
-                    onToggle: () => setState(
-                        () => _obscureCurrent = !_obscureCurrent),
+                    onToggle: () =>
+                        setState(() => _obscureCurrent = !_obscureCurrent),
                   ),
                   _field(
                     label: 'New password',
                     controller: _newPassController,
                     obscure: _obscureNew,
-                    onToggle: () =>
-                        setState(() => _obscureNew = !_obscureNew),
+                    onToggle: () => setState(() => _obscureNew = !_obscureNew),
                   ),
                   _field(
                     label: 'Confirm new password',
                     controller: _confirmPassController,
                     obscure: _obscureConfirm,
-                    onToggle: () => setState(
-                        () => _obscureConfirm = !_obscureConfirm),
+                    onToggle: () =>
+                        setState(() => _obscureConfirm = !_obscureConfirm),
                   ),
                   FilledButton(
                     onPressed: _busy ? null : _changePassword,
@@ -211,16 +204,24 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
               ),
             ),
           ),
-           const SizedBox(height: 16),
-           const StaffAccountsCard(),
-           const SizedBox(height: 24),
-           OutlinedButton.icon(
-            onPressed: _logout,
-            icon: const Icon(Icons.logout),
-            label: const Text('Logout'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.outOfStock,
-              minimumSize: const Size.fromHeight(50),
+          const SizedBox(height: 16),
+          const STSectionLabel('Staff'),
+          const SizedBox(height: 8),
+          const StaffAccountsCard(),
+          const SizedBox(height: 20),
+          const STSectionLabel('Shop details'),
+          const SizedBox(height: 8),
+          STCard(
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const ShopDetailsScreen()),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.storefront_outlined),
+                SizedBox(width: 12),
+                Expanded(child: Text('Edit shop details')),
+                Icon(Icons.chevron_right),
+              ],
             ),
           ),
         ],

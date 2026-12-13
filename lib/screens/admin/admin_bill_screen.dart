@@ -1,3 +1,4 @@
+import 'package:intl/intl.dart';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -8,7 +9,6 @@ import '../../design/st_tokens.dart';
 import '../../design/st_widgets.dart';
 import '../../models/bangle.dart';
 import '../../models/box_inventory.dart';
-import '../../services/bill_pdf_service.dart';
 import '../../services/billing_calculations.dart';
 import '../../sync/sync_reload_mixin.dart';
 import '../../widgets/bangle_image.dart';
@@ -48,7 +48,27 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   final Map<int, BoxInventory> _boxInventories = {};
   String _customerType = 'wholesaler';
   String _paymentMode = defaultPaymentMode;
+  DateTime? _expectedDate;
   int? _selectedCustomerId;
+  bool _choosingCustomer = false;
+  Future<double?>? _previousDue;
+
+  Map<String, Object?>? get _selectedCustomer => _customers
+      .where((customer) => customer['id'] == _selectedCustomerId)
+      .firstOrNull;
+
+  Future<double?> _readPreviousDue(int wholesalerId) async {
+    final balances = await DbHelper.instance.getWholesalerTotals([
+      {'id': wholesalerId},
+    ]);
+    return balances[wholesalerId]?.due;
+  }
+
+  void _refreshPreviousDue() {
+    final id = _selectedCustomer?['wholesaler_id'] as int?;
+    _previousDue = id == null ? null : _readPreviousDue(id);
+  }
+
   bool _loadingCustomers = true;
   bool _saving = false;
   final _validationKey = GlobalKey();
@@ -137,6 +157,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
           _selectedCustomerId = null;
         }
         _loadingCustomers = false;
+        _refreshPreviousDue();
       });
     } catch (error) {
       if (!mounted || type != _customerType) return;
@@ -145,18 +166,57 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     }
   }
 
-  void _addLine(Bangle bangle) {
-    final existing = _lines.where((line) => line.bangle.id == bangle.id);
-    if (existing.isNotEmpty) {
-      _showMessage('${bangle.color} is already on this bill.');
+  void _addLine(Bangle bangle, {_BillLine? from}) {
+    final inventory = _boxInventories[bangle.id];
+    final line = _newLine(bangle);
+    if (inventory != null) {
+      final variant = inventory.variants
+          .where((variant) =>
+              inventory.availableFor(variant) > 0 &&
+              !_lines.any((other) =>
+                  other.bangle.id == bangle.id &&
+                  other.saleMode == 'loose' &&
+                  other.variantColor == variant.color &&
+                  other.variantSize == variant.size))
+          .firstOrNull;
+      if (variant != null) {
+        line.variantColor = variant.color;
+        line.variantSize = variant.size;
+      } else if (from == null &&
+          inventory.sealedBoxes > 0 &&
+          !_lines.any((other) =>
+              other.bangle.id == bangle.id && other.saleMode == 'box')) {
+        line.saleMode = 'box';
+      } else if (_lines.any((other) => other.bangle.id == bangle.id)) {
+        line.dispose();
+        _showValidation(from ?? 'items',
+            'All available colour and size variants are already on this bill.');
+        return;
+      }
+    } else if (_lines.any((other) => other.bangle.id == bangle.id)) {
+      line.dispose();
+      _showValidation(
+          'items', '${bangle.color} · ${bangle.size} is already on this bill.');
       return;
     }
-    final line = _newLine(bangle);
     setState(() {
       _lines.add(line);
       _validationTarget = null;
     });
   }
+
+  bool _hasVariant(_BillLine line, String mode, String? color, String? size) =>
+      _lines.any((other) =>
+          !identical(other, line) &&
+          other.bangle.id == line.bangle.id &&
+          other.saleMode == mode &&
+          (mode == 'box' ||
+              (other.variantColor == color && other.variantSize == size)));
+
+  int _reservedBoxes(_BillLine line) => _lines
+      .where((other) =>
+          other.bangle.id == line.bangle.id && other.saleMode == 'box')
+      .fold(0, (total, other) => total + (int.tryParse(other.sets.text) ?? 0));
 
   _BillLine _newLine(Bangle bangle) {
     final line = _BillLine(bangle);
@@ -182,7 +242,9 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   List<Bangle> _colorVariants(_BillLine line) {
     final variants = <String, Bangle>{};
     for (final bangle in _stock) {
-      if (bangle.type == line.bangle.type && bangle.size == line.bangle.size) {
+      if (bangle.type == line.bangle.type &&
+          bangle.size == line.bangle.size &&
+          !_boxInventories.containsKey(bangle.id)) {
         variants.putIfAbsent(bangle.color.toLowerCase(), () => bangle);
       }
     }
@@ -195,6 +257,11 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     final variants = _colorVariants(line);
     final selected = variants.firstWhere((bangle) => bangle.id == bangleId);
     if (selected.id == line.bangle.id) return;
+    if (_lines.any((other) => other.bangle.id == selected.id)) {
+      _showValidation(line,
+          '${selected.color} · ${selected.size} is already on this bill.');
+      return;
+    }
     setState(() {
       line.bangle = selected;
       _validationTarget = null;
@@ -209,6 +276,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
       _validationTarget = null;
       _customerType = type;
       _selectedCustomerId = null;
+      _choosingCustomer = false;
+      _previousDue = null;
       _customers = [];
     });
     await _loadCustomers();
@@ -238,6 +307,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
       if (mounted) {
         setState(() {
           _selectedCustomerId = id;
+          _choosingCustomer = false;
+          _refreshPreviousDue();
           _validationTarget = null;
         });
         if (_customerType == 'wholesaler') {
@@ -263,6 +334,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     }).toList();
     final selected = await showModalBottomSheet<Bangle>(
       context: context,
+      sheetAnimationStyle: STTokens.sheetMotion(context),
       showDragHandle: true,
       isScrollControlled: true,
       builder: (context) => SafeArea(
@@ -294,6 +366,20 @@ class _AdminBillScreenState extends State<AdminBillScreen>
       ),
     );
     if (selected != null && mounted) _addLine(selected);
+  }
+
+  Future<void> _pickExpectedDate() async {
+    final now = kolkataDate(DateTime.now());
+    final today = DateTime(now.year, now.month, now.day);
+    final selected = _expectedDate;
+    final date = await showDatePicker(
+      context: context,
+      initialDate:
+          selected == null || selected.isBefore(today) ? today : selected,
+      firstDate: today,
+      lastDate: DateTime(today.year + 10, 12, 31),
+    );
+    if (mounted && date != null) setState(() => _expectedDate = date);
   }
 
   Future<void> _createBill() async {
@@ -336,10 +422,29 @@ class _AdminBillScreenState extends State<AdminBillScreen>
           );
           return;
         }
-        if (line.saleMode == 'loose' &&
-            (line.variantColor == null || line.variantSize == null)) {
-          _showValidation(line, 'Choose the loose-set colour and size.');
+        if (_hasVariant(
+            line, line.saleMode, line.variantColor, line.variantSize)) {
+          _showValidation(line,
+              'This variant is already on the bill. Increase its quantity there.');
           return;
+        }
+        if (line.saleMode == 'loose') {
+          final variant = inventory.variants
+              .where((variant) =>
+                  variant.color == line.variantColor &&
+                  variant.size == line.variantSize)
+              .firstOrNull;
+          if (variant == null) {
+            _showValidation(line, 'Choose the loose-set colour and size.');
+            return;
+          }
+          final available = inventory.availableFor(variant,
+              reservedBoxes: _reservedBoxes(line));
+          if (sets > available) {
+            _showValidation(line.sets,
+                'Only $available sets of ${variant.color} · ${variant.size} are available.');
+            return;
+          }
         }
         continue;
       }
@@ -389,14 +494,42 @@ class _AdminBillScreenState extends State<AdminBillScreen>
       return;
     }
 
+    if (_customerType == 'retail' && _total <= 0) {
+      _showValidation(_lines.first.unitPrice,
+          'Enter a price so the retail total is greater than zero.');
+      return;
+    }
+
     setState(() => _saving = true);
     try {
+      if (_customerType == 'retail') {
+        final method = _paymentMode == 'online' ? 'online' : 'in cash';
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Confirm retail payment'),
+            content: Text('Did you receive ${_formatAmount(_total)} $method?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Create paid bill'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+      }
       final billId = await DbHelper.instance.saveBill(
         customerId: _selectedCustomerId!,
         customerType: _customerType,
         discountPercent: discountPercent,
         paidAmount: paidAmount,
         paymentMode: _paymentMode,
+        expectedDate: _customerType == 'wholesaler' ? _expectedDate : null,
         items: [
           for (final line in _lines)
             if (line.boxInventory case final inventory?)
@@ -440,6 +573,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
           }
           _lines.clear();
           _selectedCustomerId = null;
+          _expectedDate = null;
         });
         _discountPercent.text = '0';
         _paidAmount.text = '0';
@@ -522,7 +656,6 @@ class _AdminBillScreenState extends State<AdminBillScreen>
               ),
               STHeaderAction.control(
                 control: SyncButton(
-                  color: STTokens.surface,
                   onSync: () => syncAndReload(_reloadBilling),
                   busy: syncing,
                 ),
@@ -538,6 +671,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    const STSectionLabel('Customer'),
+                    const SizedBox(height: STTokens.space8),
                     STSegmented(
                       options: const ['Wholesaler', 'Retail'],
                       index: isRetail ? 1 : 0,
@@ -546,28 +681,53 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                       ),
                     ),
                     const SizedBox(height: STTokens.space12),
-                    Row(
-                      children: [
-                        Expanded(child: _customerPicker(isRetail)),
-                        const SizedBox(width: STTokens.space8),
-                        SizedBox(
-                          height: STTokens.filledButtonHeight,
-                          child: OutlinedButton(
-                            onPressed: _addCustomer,
-                            style: OutlinedButton.styleFrom(
-                              side: const BorderSide(color: STTokens.primary),
-                              shape: const RoundedRectangleBorder(
-                                borderRadius: BorderRadius.all(
-                                    Radius.circular(STTokens.radiusMd)),
+                    if (_selectedCustomer case final customer?
+                        when !_choosingCustomer)
+                      _customerCard(customer, isRetail)
+                    else
+                      Row(
+                        children: [
+                          Expanded(child: _customerPicker(isRetail)),
+                          const SizedBox(width: STTokens.space8),
+                          SizedBox(
+                            height: STTokens.filledButtonHeight,
+                            child: OutlinedButton(
+                              onPressed: _addCustomer,
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: STTokens.primary),
+                                shape: const RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.all(
+                                      Radius.circular(STTokens.radiusMd)),
+                                ),
                               ),
+                              child: const Text('Add'),
                             ),
-                            child: const Text('Add'),
                           ),
-                        ),
-                      ],
-                    ),
+                        ],
+                      ),
                     _validationFor('customer'),
-                    const SizedBox(height: STTokens.space12),
+                    if (!isRetail) ...[
+                      const SizedBox(height: STTokens.space8),
+                      Row(children: [
+                        Expanded(
+                            child: OutlinedButton.icon(
+                          onPressed: _pickExpectedDate,
+                          icon: const Icon(Icons.calendar_today_outlined),
+                          label: Text(_expectedDate == null
+                              ? 'Expected date (optional)'
+                              : 'Expected: ${DateFormat.yMMMd().format(_expectedDate!)}'),
+                        )),
+                        if (_expectedDate != null)
+                          IconButton(
+                              tooltip: 'Clear expected date',
+                              icon: const Icon(Icons.close),
+                              onPressed: () =>
+                                  setState(() => _expectedDate = null)),
+                      ]),
+                    ],
+                    const SizedBox(height: STTokens.space20),
+                    const STSectionLabel('Items'),
+                    const SizedBox(height: STTokens.space8),
                     for (final line in _lines)
                       Padding(
                         key: ObjectKey(line),
@@ -581,8 +741,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                       child: TextButton.icon(
                         onPressed: _chooseBangle,
                         style: TextButton.styleFrom(
-                          minimumSize:
-                              const Size.fromHeight(STTokens.textButtonHeight),
+                          minimumSize: const Size.fromHeight(46),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                         icon: const Icon(Icons.add),
@@ -590,6 +749,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                       ),
                     ),
                     _validationFor('items'),
+                    if (_lines.isNotEmpty) _variantSummary(),
                     const SizedBox(height: STTokens.space12),
                     _totalCard(),
                   ],
@@ -618,7 +778,53 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     );
   }
 
-  Widget _customerPicker(bool isRetail) => _select<int>(
+  Widget _customerCard(Map<String, Object?> customer, bool isRetail) {
+    final name = (customer['name'] as String).trim();
+    return STCard(
+      borderColor: STTokens.primary,
+      padding: const EdgeInsets.all(STTokens.space12),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 18,
+            backgroundColor: STTokens.tint,
+            foregroundColor: STTokens.primary,
+            child:
+                Text(name.isEmpty ? '?' : name.characters.first.toUpperCase()),
+          ),
+          const SizedBox(width: STTokens.space8),
+          Expanded(
+              child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(name,
+                  style: const TextStyle(fontWeight: STTokens.mediumWeight)),
+              if (!isRetail)
+                FutureBuilder<double?>(
+                  key: ValueKey(customer['id']),
+                  future: _previousDue,
+                  builder: (context, snapshot) => Text(
+                    snapshot.hasData
+                        ? 'Previous due ${_formatAmount(snapshot.data!)}'
+                        : snapshot.hasError
+                            ? 'Previous due unavailable'
+                            : 'Previous due',
+                    style: const TextStyle(
+                        color: STTokens.inkSoft,
+                        fontFeatures: STTokens.numberFeatures),
+                  ),
+                ),
+            ],
+          )),
+          TextButton(
+              onPressed: () => setState(() => _choosingCustomer = true),
+              child: const Text('Change')),
+        ],
+      ),
+    );
+  }
+
+  Widget _customerPicker(bool isRetail) => STSelectField<int>(
         value: _selectedCustomerId,
         hint: isRetail ? 'Choose retailer' : 'Choose wholesaler',
         items: [
@@ -635,6 +841,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
             ? null
             : (id) => setState(() {
                   _selectedCustomerId = id;
+                  _choosingCustomer = false;
+                  _refreshPreviousDue();
                   _validationTarget = null;
                 }),
       );
@@ -674,6 +882,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   Widget _billLineCard(_BillLine line) {
     final bangle = line.bangle;
     final inventory = line.boxInventory;
+    final variantKey =
+        inventory == null ? null : line.selectedVariantKey(inventory);
     const stockStyle = TextStyle(
       color: STTokens.inkSoft,
       fontSize: STTokens.stockSubtitleSize,
@@ -702,7 +912,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '${bangle.type} · ${bangle.color} · ${bangle.size}',
+                      '${bangle.color} · ${bangle.type} · ${bangle.size}',
                       style: const TextStyle(
                         fontSize: 15,
                         fontWeight: STTokens.mediumWeight,
@@ -714,6 +924,12 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(width: STTokens.space4),
+              SizedBox(
+                width: 110,
+                child:
+                    _priceField(line.unitPrice, label: 'Price', rupees: true),
               ),
               IconButton(
                 tooltip: 'Remove bangle',
@@ -731,31 +947,55 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                 DropdownMenuItem(value: 'loose', child: Text('Loose set')),
                 DropdownMenuItem(value: 'box', child: Text('Whole box')),
               ],
-              onChanged: (value) => setState(() {
-                line.saleMode = value ?? 'loose';
-                line.sets.text = '0';
-                _validationTarget = null;
-              }),
+              onChanged: (value) {
+                if (value == null || value == line.saleMode) return;
+                if (_hasVariant(
+                    line, value, line.variantColor, line.variantSize)) {
+                  _showValidation(line, 'This variant is already on the bill.');
+                  return;
+                }
+                setState(() {
+                  line.saleMode = value;
+                  line.sets.text = '0';
+                  _validationTarget = null;
+                });
+              },
             ),
             if (line.saleMode == 'loose') ...[
               const SizedBox(height: STTokens.space12),
               _select<String>(
-                value: line.selectedVariantKey(inventory),
+                value: variantKey,
                 label: 'Set colour and size',
                 items: [
                   for (final variant in inventory.variants)
                     DropdownMenuItem(
                       value: '${variant.color}|${variant.size}',
+                      enabled:
+                          '${variant.color}|${variant.size}' == variantKey ||
+                              inventory.availableFor(variant,
+                                      reservedBoxes: _reservedBoxes(line)) >
+                                  0,
                       child: Text('${variant.color} · ${variant.size}'),
                     ),
                 ],
-                onChanged: (value) => setState(() {
-                  final parts = value?.split('|');
-                  line.variantColor = parts?.first;
-                  line.variantSize =
-                      parts != null && parts.length > 1 ? parts[1] : null;
-                  _validationTarget = null;
-                }),
+                onChanged: (value) {
+                  if (value == null || value == variantKey) return;
+                  final selected = inventory.variants.firstWhere(
+                    (variant) => '${variant.color}|${variant.size}' == value,
+                  );
+                  if (_hasVariant(
+                      line, 'loose', selected.color, selected.size)) {
+                    _showValidation(line,
+                        '${selected.color} · ${selected.size} is already on this bill.');
+                    return;
+                  }
+                  setState(() {
+                    line.variantColor = selected.color;
+                    line.variantSize = selected.size;
+                    line.sets.text = '0';
+                    _validationTarget = null;
+                  });
+                },
               ),
               Text(
                 'Open boxes: ${inventory.totalOpenBoxes}. '
@@ -768,7 +1008,6 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                   style: stockStyle,
                 ),
             ],
-            _validationFor(line),
             const SizedBox(height: STTokens.space8),
             _stepper(line.saleMode == 'loose' ? 'Sets' : 'Boxes', line.sets),
           ] else ...[
@@ -794,19 +1033,32 @@ class _AdminBillScreenState extends State<AdminBillScreen>
               ],
             ),
           ],
+          _validationFor(line),
           _validationFor(line.sets),
           const SizedBox(height: STTokens.space12),
-          _priceField(line.unitPrice, label: 'Line price', rupees: true),
-          _validationFor(line.unitPrice),
-          const SizedBox(height: STTokens.space4),
-          Text(
-            'Line total ${_formatAmount(line.total)}',
-            style: const TextStyle(
-              color: STTokens.primary,
-              fontWeight: STTokens.mediumWeight,
-              fontSize: STTokens.stockSubtitleSize,
-            ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Text.rich(TextSpan(children: [
+              const TextSpan(text: 'Line total ', style: stockStyle),
+              TextSpan(
+                  text: _formatAmount(line.total),
+                  style: const TextStyle(
+                    color: STTokens.primary,
+                    fontWeight: STTokens.boldWeight,
+                    fontSize: STTokens.stockTitleSize,
+                    fontFeatures: STTokens.numberFeatures,
+                  )),
+            ])),
           ),
+          _validationFor(line.unitPrice),
+          if (inventory != null &&
+              inventory.configured &&
+              _lines.lastWhere((other) => other.bangle.id == bangle.id) == line)
+            TextButton.icon(
+              onPressed: () => _addLine(bangle, from: line),
+              icon: const Icon(Icons.add),
+              label: const Text('Add another colour / size'),
+            ),
         ],
       ),
     );
@@ -878,10 +1130,15 @@ class _AdminBillScreenState extends State<AdminBillScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_customerType == 'retail')
+          if (_customerType == 'retail') ...[
             _summaryRow(
-                'Total', Text(_formatAmount(_subtotal), style: amountStyle))
-          else ...[
+                'Total', Text(_formatAmount(_subtotal), style: amountStyle)),
+            const SizedBox(height: STTokens.space8),
+            _paymentModeRow(),
+            const SizedBox(height: STTokens.space8),
+            const Text('Create bill only after receiving full payment.',
+                style: TextStyle(color: STTokens.inkSoft)),
+          ] else ...[
             _summaryRow(
                 'Subtotal', Text(_formatAmount(_subtotal), style: amountStyle)),
             const SizedBox(height: STTokens.space8),
@@ -907,21 +1164,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                 )),
             _validationFor(_paidAmount),
             const SizedBox(height: STTokens.space8),
-            _summaryRow(
-                'Payment mode',
-                SizedBox(
-                  width: 110,
-                  child: _select<String>(
-                    value: _paymentMode,
-                    items: const [
-                      DropdownMenuItem(value: 'cash', child: Text('Cash')),
-                      DropdownMenuItem(value: 'online', child: Text('Online')),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) setState(() => _paymentMode = value);
-                    },
-                  ),
-                )),
+            _paymentModeRow(),
             const Divider(height: 18),
             _summaryRow(
               'Due',
@@ -929,9 +1172,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                 _formatAmount(_due),
                 style: const TextStyle(
                   color: STTokens.danger,
-                  fontFamily: STTokens.amountFont,
-                  fontVariations: [FontVariation('wght', 700)],
-                  fontSize: 20,
+                  fontSize: 22,
+                  fontFeatures: STTokens.numberFeatures,
                   fontWeight: STTokens.boldWeight,
                 ),
               ),
@@ -943,11 +1185,62 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     );
   }
 
+  Widget _variantSummary() {
+    var sets = 0;
+    var boxes = 0;
+    final breakdown = <String>[];
+    for (final line in _lines) {
+      final setCount = int.tryParse(line.sets.text) ?? 0;
+      final boxCount = int.tryParse(line.boxes.text) ?? 0;
+      final wholeBox = line.boxInventory != null && line.saleMode == 'box';
+      sets += wholeBox ? 0 : setCount;
+      boxes += wholeBox ? setCount : boxCount;
+      if (setCount + boxCount == 0) continue;
+      final variant = line.boxInventory == null
+          ? '${line.bangle.color} · ${line.bangle.size}'
+          : wholeBox
+              ? 'Assorted box'
+              : '${line.variantColor ?? ''} · ${line.variantSize ?? ''}';
+      breakdown.add(
+          '$variant · ${wholeBox ? '$setCount boxes' : '$setCount sets, $boxCount boxes'} · ${_formatAmount(line.total)}');
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: STTokens.space12),
+      child: STCard(
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('$sets sets · $boxes boxes',
+            style: const TextStyle(fontWeight: STTokens.boldWeight)),
+        for (final entry in breakdown)
+          Text(entry, style: const TextStyle(color: STTokens.inkSoft)),
+        Text('Bill total ${_formatAmount(_total)}'),
+      ])),
+    );
+  }
+
+  Widget _paymentModeRow() => _summaryRow(
+      'Payment mode',
+      SizedBox(
+        width: 110,
+        child: _select<String>(
+          value: _paymentMode,
+          items: const [
+            DropdownMenuItem(value: 'cash', child: Text('Cash')),
+            DropdownMenuItem(value: 'online', child: Text('Online')),
+          ],
+          onChanged: (value) {
+            if (value != null) setState(() => _paymentMode = value);
+          },
+        ),
+      ));
+
   Widget _summaryRow(String label, Widget value, {TextStyle? labelStyle}) =>
       Row(
         children: [
           Expanded(child: Text(label, style: labelStyle)),
-          value,
+          Flexible(
+              flex: 2,
+              child: Align(alignment: Alignment.centerRight, child: value)),
         ],
       );
 
@@ -973,11 +1266,18 @@ class _BillLine {
 
   String? selectedVariantKey(BoxInventory inventory) {
     if (variantColor != null && variantSize != null) {
-      return '$variantColor|$variantSize';
+      if (inventory.variants
+          .any((v) => v.color == variantColor && v.size == variantSize)) {
+        return '$variantColor|$variantSize';
+      }
+      return null;
     }
-    if (inventory.variants.isEmpty) return null;
-    variantColor = inventory.variants.first.color;
-    variantSize = inventory.variants.first.size;
+    final available = inventory.variants
+        .where((variant) => inventory.availableFor(variant) > 0)
+        .firstOrNull;
+    if (available == null) return null;
+    variantColor = available.color;
+    variantSize = available.size;
     return '$variantColor|$variantSize';
   }
 

@@ -1,35 +1,27 @@
+import 'billing_calculations.dart';
+import '../design/st_tokens.dart';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../models/shop_profile.dart';
 
+final _indianInteger = NumberFormat.decimalPattern('en_IN');
+
 String formatIndianMoney(
   num value, {
   bool useRupeeSymbol = true,
 }) {
-  final fixed = value.abs().toStringAsFixed(2);
-  final parts = fixed.split('.');
-  final integer = parts.first;
-  final grouped = StringBuffer();
-  final firstGroupLength = integer.length > 3 ? integer.length % 2 + 1 : 0;
-  if (firstGroupLength > 0) {
-    grouped.write(integer.substring(0, firstGroupLength));
-    grouped.write(',');
-  }
-  var remaining = integer.substring(firstGroupLength);
-  while (remaining.length > 3) {
-    grouped
-      ..write(remaining.substring(0, 2))
-      ..write(',');
-    remaining = remaining.substring(2);
-  }
-  grouped.write(remaining);
+  final parts = value.abs().toStringAsFixed(2).split('.');
+  final integer = int.tryParse(parts.first);
+  final grouped =
+      integer == null ? parts.first : _indianInteger.format(integer);
   final sign = value < 0 ? '-' : '';
   final symbol = useRupeeSymbol ? '₹' : 'Rs. ';
-  return '$symbol$sign${grouped.toString()}.${parts.last}';
+  return '$symbol$sign$grouped.${parts.last}';
 }
 
 class BillPdfService {
@@ -178,6 +170,9 @@ class BillPdfService {
               pw.Text('Created: ${_formatDateTime(bill['created_at'])}'),
             ],
           ),
+          if (bill['will_pay_on'] case final int expected when isWholesaler)
+            pw.Text(
+                'Expected date: ${DateFormat.yMMMd().format(kolkataDate(DateTime.fromMillisecondsSinceEpoch(expected)))}'),
           pw.SizedBox(height: 12),
           pw.Text(
             'Customer: $customerName',
@@ -197,7 +192,8 @@ class BillPdfService {
               if (_text(line).isNotEmpty) pw.Text(_text(line)),
           pw.SizedBox(height: 16),
           pw.Table(
-            border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.5),
+            border: pw.TableBorder.all(
+                color: PdfColor.fromInt(STTokens.line.toARGB32()), width: 0.5),
             columnWidths: const {
               0: pw.FlexColumnWidth(4),
               1: pw.FlexColumnWidth(1.7),
@@ -206,7 +202,8 @@ class BillPdfService {
             },
             children: [
               pw.TableRow(
-                decoration: const pw.BoxDecoration(color: PdfColors.grey200),
+                decoration: pw.BoxDecoration(
+                    color: PdfColor.fromInt(STTokens.tint.toARGB32())),
                 children: [
                   _tableCell('Item', bold: true),
                   _tableCell('Qty', bold: true),
@@ -302,7 +299,8 @@ class BillPdfService {
   static String _formatDateTime(Object? value) {
     final timestamp = value is num ? value.toInt() : int.tryParse('$value');
     if (timestamp == null) return '';
-    final date = DateTime.fromMillisecondsSinceEpoch(timestamp);
+    final instant = DateTime.fromMillisecondsSinceEpoch(timestamp);
+    final date = instant;
     final day = date.day.toString().padLeft(2, '0');
     final month = date.month.toString().padLeft(2, '0');
     final hour = date.hour.toString().padLeft(2, '0');

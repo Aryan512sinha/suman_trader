@@ -12,7 +12,10 @@ class BillingRepository {
   ''';
 
   Map<String, Object?> _withBalance(Map<String, Object?> row) {
-    final received = (row['received_amount'] as num).toDouble();
+    final received = ((row['customer_type'] == 'retail'
+            ? row['paid_amount']
+            : row['received_amount']) as num)
+        .toDouble();
     final total = (row['total'] as num).toDouble();
     return {
       ...row,
@@ -200,17 +203,19 @@ class BillingRepository {
     );
   }
 
-  Future<List<Map<String, Object?>>> getRecentBills({int limit = 50}) async {
+  Future<List<Map<String, Object?>>> getRecentBills(
+      {int limit = 50, int? wholesalerId}) async {
     await _ensureShopProfileTable();
     final rows = await (await DbHelper.instance.db).rawQuery(
       '''
       SELECT b.*, $_receivedAmount
       FROM local_bills b
       WHERE b.deleted_at IS NULL
+        ${wholesalerId == null ? '' : 'AND b.wholesaler_id = ?'}
       ORDER BY b.created_at DESC
       LIMIT ?
       ''',
-      [limit],
+      [if (wholesalerId != null) wholesalerId, limit],
     );
     return rows.map(_withBalance).toList();
   }

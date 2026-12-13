@@ -6,10 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../db/db_helper.dart';
 import '../../design/st_tokens.dart';
 import '../../design/st_widgets.dart';
-import '../../models/wholesaler.dart';
-import '../../services/bill_pdf_service.dart';
 import '../../services/billing_calculations.dart';
 import '../../sync/sync_reload_mixin.dart';
+import 'bill_history_screen.dart';
 
 class AdminWholesalersScreen extends StatefulWidget {
   const AdminWholesalersScreen({super.key, this.active = true});
@@ -112,9 +111,23 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
       );
 
   Future<void> _openAddEdit([Map<String, Object?>? w]) async {
-    final saved = await showDialog<Map<String, Object?>>(
+    double? due;
+    if (w != null) {
+      try {
+        due = (await DbHelper.instance.getWholesalerTotals([w]))[w['id']]?.due;
+        if (due == null) throw StateError('Wholesaler not found.');
+      } catch (error) {
+        if (mounted) snack('Could not load balance: $error', error: true);
+        return;
+      }
+      if (!mounted) return;
+    }
+    final saved = await showModalBottomSheet<Map<String, Object?>>(
       context: context,
-      builder: (_) => _WholesalerEditSheet(wholesaler: w),
+      isScrollControlled: true,
+      useSafeArea: true,
+      sheetAnimationStyle: STTokens.sheetMotion(context),
+      builder: (_) => _WholesalerEditSheet(wholesaler: w, due: due),
     );
     if (saved == null || !mounted) return;
     if (w == null) {
@@ -144,15 +157,11 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
 
   Future<void> _updateWholesaler(int id, Map<String, Object?> data) async {
     try {
-      await DbHelper.instance.saveWholesaler(
-        id: id,
-        name: data['name'] as String,
-        firmName: data['firm_name'] as String?,
-        gstNo: data['gst_no'] as String?,
+      await DbHelper.instance.updateWholesalerContact(
+        id,
         phone: data['phone'] as String?,
         address: data['address'] as String?,
         expectedPayDate: data['expected_pay_date'] as int?,
-        openingDue: data['opening_due'] as double,
       );
       if (!mounted) return;
       await syncAndReload(_load, waitForCurrent: true);
@@ -243,8 +252,11 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
           await DbHelper.instance.getOutstandingWholesalerBills(w['id'] as int);
       final totals = await DbHelper.instance.getWholesalerTotals([w]);
       if (!mounted) return;
-      final result = await showDialog<Map<String, Object?>>(
+      final result = await showModalBottomSheet<Map<String, Object?>>(
         context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        sheetAnimationStyle: STTokens.sheetMotion(context),
         builder: (_) =>
             _RecordPaymentSheet(bills: bills, due: totals[w['id']]!.due),
       );
@@ -296,19 +308,6 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: STTokens.bg,
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(STTokens.space16),
-          child: FilledButton.icon(
-            onPressed: () => _openAddEdit(),
-            icon: const Icon(Icons.add),
-            label: const Text('Add wholesaler'),
-            style: FilledButton.styleFrom(
-              minimumSize: const Size.fromHeight(STTokens.filledButtonHeight),
-            ),
-          ),
-        ),
-      ),
       body: RefreshIndicator(
         onRefresh: () => refreshLocalThenSync(_load),
         color: STTokens.primary,
@@ -338,10 +337,24 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
               ),
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
-                  STSearchField(
-                    controller: _searchController,
-                    hint: 'Search wholesaler...',
-                    onChanged: _onSearchChanged,
+                  Row(
+                    children: [
+                      Expanded(
+                          child: STSearchField(
+                        controller: _searchController,
+                        hint: 'Search wholesaler...',
+                        onChanged: _onSearchChanged,
+                      )),
+                      const SizedBox(width: STTokens.space8),
+                      SizedBox.square(
+                        dimension: 48,
+                        child: IconButton.filled(
+                          tooltip: 'Add wholesaler',
+                          onPressed: _openAddEdit,
+                          icon: const Icon(Icons.add),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: STTokens.space16),
                   if (_loading)
@@ -368,23 +381,73 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
     );
   }
 
-  Widget _wholesalerCard(
-    Map<String, Object?> wholesaler,
-    WholesalerTotals totals,
-  ) {
-    final firmName = (wholesaler['firm_name'] as String?)?.trim() ?? '';
-    final gstNo = (wholesaler['gst_no'] as String?)?.trim() ?? '';
-    final phone = (wholesaler['phone'] as String?)?.trim() ?? '';
-    final address = (wholesaler['address'] as String?)?.trim() ?? '';
-    final expectedPayDate = wholesaler['expected_pay_date'] as int?;
-    final overdue = _isOverdue(wholesaler, totals);
-    final subtitle =
-        [firmName, gstNo].where((value) => value.isNotEmpty).join(' · ');
+  Future<void> _showPaymentHistory(Map<String, Object?> wholesaler) async {
+    try {
+      final db = await DbHelper.instance.db;
+      final payments = await db.rawQuery('''
+        SELECT p.amount, p.mode, p.paid_on, p.bill_id
+        FROM payments p
+        LEFT JOIN local_bills b ON b.id = p.bill_id
+        WHERE p.wholesaler_id = ? AND p.deleted_at IS NULL
+          AND (p.bill_id IS NULL OR (b.id IS NOT NULL AND b.deleted_at IS NULL))
+        ORDER BY p.paid_on DESC, p.id DESC
+      ''', [wholesaler['id']]);
+      if (!mounted) return;
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        sheetAnimationStyle: STTokens.sheetMotion(context),
+        builder: (context) => _WholesalerSheet(
+          title: 'Payment history',
+          body: payments.isEmpty
+              ? const STEmptyState(
+                  icon: Icons.receipt_long_outlined,
+                  title: 'No payments yet',
+                  subtitle: 'Recorded payments will appear here.')
+              : Column(
+                  children: [
+                    for (final payment in payments)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(_formatMoney(
+                            (payment['amount'] as num).toDouble())),
+                        subtitle: Text([
+                          _formatDate(payment['paid_on'] as int?),
+                          payment['mode'] == 'online' ? 'Online' : 'Cash',
+                          if (payment['bill_id'] case final bill?)
+                            'Bill #$bill',
+                        ].join(' · ')),
+                      ),
+                  ],
+                ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close'))
+          ],
+        ),
+      );
+    } catch (error) {
+      if (mounted) snack('Could not load payments: $error', error: true);
+    }
+  }
 
+  Widget _wholesalerCard(
+      Map<String, Object?> wholesaler, WholesalerTotals totals) {
+    final expectedDate = wholesaler['expected_pay_date'] as int?;
+    final overdue = _isOverdue(wholesaler, totals);
+    final paid = 'Paid ${_formatMoney(totals.paid)}';
+    final status = totals.due <= 0
+        ? 'Fully paid'
+        : expectedDate == null
+            ? 'Set expected pay date'
+            : '${overdue ? 'Overdue since' : 'Expected'} ${_formatDate(expectedDate)}';
     return Padding(
       padding: const EdgeInsets.only(bottom: STTokens.space12),
       child: STCard(
         onTap: () => _openAddEdit(wholesaler),
+        padding: const EdgeInsets.all(STTokens.space12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -392,124 +455,79 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        wholesaler['name'] as String? ?? '',
+                    child: Text(wholesaler['name'] as String? ?? '',
                         style: const TextStyle(
-                          color: STTokens.ink,
-                          fontSize: STTokens.stockTitleSize,
-                          fontWeight: STTokens.boldWeight,
-                        ),
-                      ),
-                      if (subtitle.isNotEmpty)
-                        Text(
-                          subtitle,
+                            fontSize: 16, fontWeight: STTokens.mediumWeight))),
+                const SizedBox(width: STTokens.space8),
+                if (totals.due <= 0)
+                  const STBadge(label: 'Settled', tone: STBadgeTone.success)
+                else
+                  Flexible(
+                      child: Text(_formatMoney(totals.due),
+                          textAlign: TextAlign.end,
                           style: const TextStyle(
-                            color: STTokens.inkSoft,
-                            fontSize: STTokens.stockSubtitleSize,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(
-                      _formatMoney(totals.paid),
-                      style: const TextStyle(
-                        color: STTokens.success,
-                        fontWeight: STTokens.boldWeight,
-                        fontSize: STTokens.stockTitleSize,
-                      ),
-                    ),
-                    const Text('Paid'),
-                    const SizedBox(height: STTokens.space4),
-                    Text(
-                      _formatMoney(totals.due),
-                      style: const TextStyle(
-                        color: STTokens.danger,
-                        fontWeight: STTokens.boldWeight,
-                        fontSize: STTokens.stockTitleSize,
-                      ),
-                    ),
-                    const Text('Due'),
-                  ],
-                ),
+                              color: STTokens.danger,
+                              fontSize: 18,
+                              fontWeight: STTokens.boldWeight,
+                              fontFeatures: STTokens.numberFeatures))),
               ],
             ),
-            if (phone.isNotEmpty || address.isNotEmpty) ...[
-              const SizedBox(height: STTokens.space8),
-              if (phone.isNotEmpty) _infoRow(Icons.phone, phone),
-              if (address.isNotEmpty) _infoRow(Icons.location_on, address),
-            ],
             const SizedBox(height: STTokens.space4),
-            if (totals.due > 0)
-              Row(
-                children: [
-                  Expanded(
-                    child: TextButton.icon(
-                      onPressed: () => _pickExpectedPayDate(wholesaler),
-                      icon: const Icon(Icons.event),
-                      label: Text(
-                        expectedPayDate == null
-                            ? 'Set expected pay date'
-                            : 'Will pay on: ${_formatDate(expectedPayDate)}',
-                        textAlign: TextAlign.left,
-                      ),
-                      style: TextButton.styleFrom(
-                        foregroundColor:
-                            overdue ? STTokens.danger : STTokens.inkSoft,
-                        alignment: Alignment.centerLeft,
-                      ),
-                    ),
-                  ),
-                  if (overdue)
-                    const STBadge(
-                      label: 'Overdue',
-                      tone: STBadgeTone.danger,
-                    ),
-                ],
-              )
+            if (totals.due <= 0)
+              Text('$paid · $status',
+                  style: const TextStyle(
+                      color: STTokens.inkSoft,
+                      fontSize: STTokens.stockSubtitleSize))
             else
-              _infoRow(Icons.event_available, 'No due'),
+              TextButton(
+                style: TextButton.styleFrom(
+                    padding: EdgeInsets.zero, alignment: Alignment.centerLeft),
+                onPressed: () => _pickExpectedPayDate(wholesaler),
+                child: Text('$paid · $status',
+                    style: TextStyle(
+                        color: overdue ? STTokens.danger : STTokens.inkSoft,
+                        fontSize: STTokens.stockSubtitleSize)),
+              ),
             const SizedBox(height: STTokens.space8),
             Row(
               children: [
                 Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => _recordPayment(wholesaler),
-                    icon: const Icon(Icons.payment),
-                    label: const Text('Record payment'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: STTokens.primary,
-                      side: const BorderSide(color: STTokens.primary),
-                      minimumSize:
-                          const Size.fromHeight(STTokens.textButtonHeight),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(STTokens.radiusMd),
-                      ),
-                    ),
-                  ),
-                ),
+                    child: FilledButton(
+                  onPressed: () => _recordPayment(wholesaler),
+                  style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
+                  child: const Text('Record payment'),
+                )),
                 const SizedBox(width: STTokens.space8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => _deleteWholesaler(wholesaler),
-                    icon: const Icon(Icons.delete_outline),
-                    label: const Text('Delete'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: STTokens.danger,
-                      side: const BorderSide(color: STTokens.danger),
-                      minimumSize:
-                          const Size.fromHeight(STTokens.textButtonHeight),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(STTokens.radiusMd),
-                      ),
-                    ),
-                  ),
+                PopupMenuButton<_WholesalerAction>(
+                  tooltip: 'Wholesaler actions',
+                  onSelected: (action) {
+                    switch (action) {
+                      case _WholesalerAction.edit:
+                        _openAddEdit(wholesaler);
+                      case _WholesalerAction.bills:
+                        Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => BillHistoryScreen(
+                              wholesalerId: wholesaler['id'] as int),
+                        ));
+                      case _WholesalerAction.history:
+                        _showPaymentHistory(wholesaler);
+                      case _WholesalerAction.delete:
+                        _deleteWholesaler(wholesaler);
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                        value: _WholesalerAction.edit, child: Text('Edit')),
+                    PopupMenuItem(
+                        value: _WholesalerAction.bills, child: Text('Bills')),
+                    PopupMenuItem(
+                        value: _WholesalerAction.history,
+                        child: Text('Payment history')),
+                    PopupMenuItem(
+                        value: _WholesalerAction.delete,
+                        child: Text('Delete',
+                            style: TextStyle(color: STTokens.danger))),
+                  ],
                 ),
               ],
             ),
@@ -518,35 +536,54 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
       ),
     );
   }
+}
 
-  Widget _infoRow(IconData icon, String text, {bool overdue = false}) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: STTokens.space4),
-      child: Row(
-        children: [
-          Icon(icon,
-              size: 16, color: overdue ? STTokens.danger : STTokens.inkFaint),
-          const SizedBox(width: STTokens.space8),
-          Expanded(
-            child: Text(
-              text,
-              style: TextStyle(
-                color: overdue ? STTokens.danger : STTokens.inkSoft,
-                fontSize: STTokens.stockSubtitleSize,
-                fontWeight:
-                    overdue ? STTokens.boldWeight : STTokens.regularWeight,
-              ),
+enum _WholesalerAction { edit, bills, history, delete }
+
+class _WholesalerSheet extends StatelessWidget {
+  const _WholesalerSheet(
+      {required this.title, required this.body, required this.actions});
+
+  final String title;
+  final Widget body;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding:
+            EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(title, style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: STTokens.space8),
+                Flexible(
+                    child: SingleChildScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  child: body,
+                )),
+                const SizedBox(height: STTokens.space8),
+                OverflowBar(
+                    alignment: MainAxisAlignment.end,
+                    spacing: 8,
+                    children: actions),
+              ],
             ),
           ),
-        ],
-      ),
-    );
-  }
+        ),
+      );
 }
 
 class _WholesalerEditSheet extends StatefulWidget {
   final Map<String, Object?>? wholesaler;
-  const _WholesalerEditSheet({this.wholesaler});
+  final double? due;
+  const _WholesalerEditSheet({this.wholesaler, this.due});
 
   @override
   State<_WholesalerEditSheet> createState() => _WholesalerEditSheetState();
@@ -576,8 +613,7 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
       _phoneController.text = w['phone'] as String? ?? '';
       _addressController.text = w['address'] as String? ?? '';
       _expectedPayDate = w['expected_pay_date'] as int?;
-      _openingDueController.text =
-          Wholesaler.fromMap(w).openingDue.toStringAsFixed(2);
+      _openingDueController.text = (widget.due ?? 0).toStringAsFixed(2);
     }
   }
 
@@ -603,7 +639,7 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
   }
 
   bool _validate() {
-    if (_openingDue == null) {
+    if (!_isEdit && _openingDue == null) {
       setState(
           () => _dueError = 'Enter a valid amount with up to 2 decimal places');
       return false;
@@ -613,12 +649,12 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
       return false;
     }
     final phone = _phoneController.text.trim();
-    if (phone.isNotEmpty && !RegExp(r'^\d+$').hasMatch(phone)) {
-      setState(() => _error = 'Phone must contain digits only');
+    if (phone.isNotEmpty && !RegExp(r'^\d{7,15}$').hasMatch(phone)) {
+      setState(() => _error = 'Phone must contain 7 to 15 digits');
       return false;
     }
     final gst = _gstController.text.trim();
-    if (gst.isNotEmpty && gst.length != 15) {
+    if (!_isEdit && gst.isNotEmpty && gst.length != 15) {
       setState(() => _error = 'GST no. must be 15 characters');
       return false;
     }
@@ -641,11 +677,9 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      scrollable: true,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      title: Text(_isEdit ? 'Edit wholesaler' : 'Add wholesaler'),
-      content: SizedBox(
+    return _WholesalerSheet(
+      title: _isEdit ? 'Edit wholesaler' : 'Add wholesaler',
+      body: SizedBox(
         width: 400,
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -669,18 +703,21 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
             const SizedBox(height: STTokens.space12),
             STFormField(
               controller: _nameController,
+              readOnly: _isEdit,
               hint: 'Wholesaler name *',
               onChanged: (_) => setState(() => _error = null),
             ),
             const SizedBox(height: STTokens.space12),
             STFormField(
               controller: _firmController,
+              readOnly: _isEdit,
               hint: 'Firm name',
               onChanged: (_) => setState(() => _error = null),
             ),
             const SizedBox(height: STTokens.space12),
             STFormField(
               controller: _gstController,
+              readOnly: _isEdit,
               hint: 'GST no. (15 chars)',
               onChanged: (_) => setState(() => _error = null),
             ),
@@ -699,10 +736,12 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
             const SizedBox(height: STTokens.space12),
             TextField(
               controller: _openingDueController,
+              readOnly: _isEdit,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(
                 labelText: 'Due amount (₹)',
+                fillColor: _isEdit ? STTokens.tint : null,
                 hintText: '0',
                 prefixText: '₹ ',
                 errorText: _dueError,
@@ -750,7 +789,7 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
               'gst_no': _gstController.text.trim(),
               'phone': _phoneController.text.trim(),
               'address': _addressController.text.trim(),
-              'opening_due': _openingDue!,
+              if (!_isEdit) 'opening_due': _openingDue!,
               'expected_pay_date': _expectedPayDate,
             });
           },
@@ -818,11 +857,9 @@ class _RecordPaymentSheetState extends State<_RecordPaymentSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      scrollable: true,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      title: const Text('Record payment'),
-      content: SizedBox(
+    return _WholesalerSheet(
+      title: 'Record payment',
+      body: SizedBox(
         width: 400,
         child: Column(
           mainAxisSize: MainAxisSize.min,

@@ -1,19 +1,21 @@
+import '../design/st_tokens.dart';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-const _green = Color(0xFF0F4D3A);
-const _ink = Color(0xFF1F1F1A);
-const _muted = Color(0xFF6B6B5E);
-const _border = Color(0xFFE6DDC4);
-const _red = Color(0xFFB3261E);
+const _green = STTokens.primary;
+const _ink = STTokens.ink;
+const _muted = STTokens.inkSoft;
+const _border = STTokens.line;
+const _red = STTokens.danger;
 
 class StaffMember {
   final String id;
   final String username;
   final bool disabled;
-  const StaffMember(this.id, this.username, this.disabled);
+  final String? displayName;
+  const StaffMember(this.id, this.username, this.disabled, this.displayName);
 }
 
 String staffErrorMessage(Object e) {
@@ -31,6 +33,11 @@ String staffErrorMessage(Object e) {
         return 'Only the admin can do this.';
       case 'not_signed_in':
         return 'Please log in again.';
+      case 'profile_lookup_failed':
+        return 'Could not verify the staff profile. Check the server configuration.';
+      case 'profile_update_failed':
+      case 'auth_update_failed':
+        return 'Could not save the entire change. Refresh the list before retrying.';
       case 'not_a_staff_account':
         return 'That is not a staff account.';
     }
@@ -52,20 +59,20 @@ InputDecoration _dec(String label) => InputDecoration(
       labelText: label,
       labelStyle: const TextStyle(color: _muted),
       filled: true,
-      fillColor: Colors.white,
+      fillColor: STTokens.surface,
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
         borderSide: const BorderSide(color: _border),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Color(0xFFC9A24B), width: 2),
+        borderSide: const BorderSide(color: STTokens.accent, width: 2),
       ),
     );
 
 final _greenButton = FilledButton.styleFrom(
   backgroundColor: _green,
-  foregroundColor: Colors.white,
+  foregroundColor: STTokens.surface,
   minimumSize: const Size.fromHeight(52),
   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
 );
@@ -97,14 +104,16 @@ class _StaffAccountsCardState extends State<StaffAccountsCard> {
     try {
       final rows = await Supabase.instance.client
           .from('profiles')
-          .select('id, username, disabled')
+          .select()
           .eq('role', 'staff')
+          .isFilter('deleted_at', null)
           .order('username');
       _staff = rows
           .map<StaffMember>((r) => StaffMember(
                 r['id'] as String,
                 r['username'] as String,
                 (r['disabled'] as bool?) ?? false,
+                r['display_name'] as String?,
               ))
           .toList();
     } catch (e) {
@@ -121,102 +130,59 @@ class _StaffAccountsCardState extends State<StaffAccountsCard> {
   }
 
   Future<void> _run(Map<String, dynamic> body, String okMsg) async {
+    if (_busy || !mounted) return;
     setState(() => _busy = true);
     try {
-      await Supabase.instance.client.functions.invoke('manage-staff', body: body);
+      await Supabase.instance.client.functions
+          .invoke('manage-staff', body: body);
       if (!mounted) return;
       _snack(okMsg);
       await _load();
     } catch (e) {
       if (!mounted) return;
       _snack(staffErrorMessage(e), error: true);
+      await _load();
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<({String user, String pass})?> _credentialsDialog(
-      {required String title, String? fixedUser}) async {
-    final user = TextEditingController(text: fixedUser ?? '');
-    final pass = TextEditingController();
-    var hide = true;
-    final ok = await showDialog<bool>(
+  Future<void> _edit([StaffMember? member]) async {
+    final saved = await showDialog<
+        ({String username, String displayName, String password})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => AlertDialog(
-          backgroundColor: Colors.white,
-          title: Text(title, style: const TextStyle(color: _ink)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (fixedUser == null) ...[
-                TextField(
-                  controller: user,
-                  style: const TextStyle(color: _ink),
-                  cursorColor: _green,
-                  decoration: _dec('Username'),
-                ),
-                const SizedBox(height: 12),
-              ],
-              TextField(
-                controller: pass,
-                obscureText: hide,
-                style: const TextStyle(color: _ink),
-                cursorColor: _green,
-                decoration: _dec('Password').copyWith(
-                  suffixIcon: IconButton(
-                    icon: Icon(hide ? Icons.visibility_off : Icons.visibility,
-                        color: _muted),
-                    onPressed: () => setD(() => hide = !hide),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel', style: TextStyle(color: _muted)),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: _green),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Save'),
-            ),
-          ],
-        ),
+      builder: (_) => _StaffEditor(member: member),
+    );
+    if (saved == null || !mounted) return;
+    await _run({
+      'action': member == null ? 'create' : 'edit',
+      if (member != null) 'user_id': member.id,
+      'username': saved.username,
+      'display_name': saved.displayName,
+      if (saved.password.isNotEmpty) 'password': saved.password,
+    }, member == null ? 'Staff account created' : 'Staff account updated');
+  }
+
+  Future<void> _delete(StaffMember member) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Delete ${member.username}?'),
+        content: const Text(
+            'This removes their sign-in access. Existing inventory and billing history are kept.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Delete')),
+        ],
       ),
     );
-    if (ok != true) return null;
-    return (user: user.text.trim().toLowerCase(), pass: pass.text);
-  }
-
-  Future<void> _add() async {
-    final c = await _credentialsDialog(title: 'Add staff');
-    if (c == null) return;
-    if (!RegExp(r'^[a-z0-9._-]{3,20}$').hasMatch(c.user)) {
-      _snack('Username: 3 to 20 letters, digits, dot, dash or underscore.',
-          error: true);
-      return;
-    }
-    if (c.pass.length < 6) {
-      _snack('Password must be at least 6 characters.', error: true);
-      return;
-    }
-    await _run({'action': 'create', 'username': c.user, 'password': c.pass},
-        'Staff account created');
-  }
-
-  Future<void> _reset(StaffMember m) async {
-    final c = await _credentialsDialog(
-        title: 'New password for ${m.username}', fixedUser: m.username);
-    if (c == null) return;
-    if (c.pass.length < 6) {
-      _snack('Password must be at least 6 characters.', error: true);
-      return;
-    }
-    await _run({'action': 'reset_password', 'user_id': m.id, 'password': c.pass},
-        'Password changed');
+    if (confirmed != true || !mounted) return;
+    await _run(
+        {'action': 'delete', 'user_id': member.id}, 'Staff account deleted');
   }
 
   Future<void> _toggle(StaffMember m) async {
@@ -224,8 +190,9 @@ class _StaffAccountsCardState extends State<StaffAccountsCard> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        title: Text(disable ? 'Disable ${m.username}?' : 'Enable ${m.username}?',
+        backgroundColor: STTokens.surface,
+        title: Text(
+            disable ? 'Disable ${m.username}?' : 'Enable ${m.username}?',
             style: const TextStyle(color: _ink)),
         content: Text(
           disable
@@ -256,7 +223,7 @@ class _StaffAccountsCardState extends State<StaffAccountsCard> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: STTokens.surface,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: _border),
       ),
@@ -268,16 +235,19 @@ class _StaffAccountsCardState extends State<StaffAccountsCard> {
               const Expanded(
                 child: Text('Staff accounts',
                     style: TextStyle(
-                        color: _ink, fontSize: 18, fontWeight: FontWeight.w700)),
+                        color: _ink,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700)),
               ),
               if (_loading || _busy)
                 const SizedBox(
                     width: 18,
                     height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: _green)),
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: _green)),
               IconButton(
                 tooltip: 'Refresh',
-                onPressed: _loading ? null : _load,
+                onPressed: _loading || _busy ? null : _load,
                 icon: const Icon(Icons.refresh, color: _green),
               ),
             ],
@@ -299,7 +269,10 @@ class _StaffAccountsCardState extends State<StaffAccountsCard> {
               child: Row(
                 children: [
                   Expanded(
-                    child: Text(m.username,
+                    child: Text(
+                        m.displayName == null
+                            ? m.username
+                            : '${m.displayName} · ${m.username}',
                         style: const TextStyle(color: _ink, fontSize: 16)),
                   ),
                   if (m.disabled)
@@ -310,14 +283,25 @@ class _StaffAccountsCardState extends State<StaffAccountsCard> {
                               color: _red, fontWeight: FontWeight.w600)),
                     ),
                   PopupMenuButton<String>(
-                    color: Colors.white,
+                    color: STTokens.surface,
                     icon: const Icon(Icons.more_vert, color: _muted),
-                    onSelected: (v) => v == 'reset' ? _reset(m) : _toggle(m),
+                    enabled: !_loading && !_busy,
+                    onSelected: (v) {
+                      switch (v) {
+                        case 'edit':
+                          _edit(m);
+                        case 'delete':
+                          _delete(m);
+                        case 'toggle':
+                          _toggle(m);
+                      }
+                    },
                     itemBuilder: (_) => [
                       const PopupMenuItem(
-                          value: 'reset',
-                          child: Text('Reset password',
-                              style: TextStyle(color: _ink))),
+                          value: 'edit',
+                          child: Text('Edit', style: TextStyle(color: _ink))),
+                      const PopupMenuItem(
+                          value: 'delete', child: Text('Delete')),
                       PopupMenuItem(
                           value: 'toggle',
                           child: Text(m.disabled ? 'Enable' : 'Disable',
@@ -330,7 +314,7 @@ class _StaffAccountsCardState extends State<StaffAccountsCard> {
           const SizedBox(height: 12),
           FilledButton.icon(
             style: _greenButton,
-            onPressed: _busy ? null : _add,
+            onPressed: _busy || _loading ? null : () => _edit(),
             icon: const Icon(Icons.add),
             label: const Text('Add staff'),
           ),
@@ -338,4 +322,94 @@ class _StaffAccountsCardState extends State<StaffAccountsCard> {
       ),
     );
   }
+}
+
+class _StaffEditor extends StatefulWidget {
+  const _StaffEditor({this.member});
+  final StaffMember? member;
+
+  @override
+  State<_StaffEditor> createState() => _StaffEditorState();
+}
+
+class _StaffEditorState extends State<_StaffEditor> {
+  final _form = GlobalKey<FormState>();
+  late final _username = TextEditingController(text: widget.member?.username);
+  late final _displayName =
+      TextEditingController(text: widget.member?.displayName);
+  final _password = TextEditingController();
+  bool _obscure = true;
+
+  @override
+  void dispose() {
+    _username.dispose();
+    _displayName.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        scrollable: true,
+        title: Text(widget.member == null ? 'Add staff' : 'Edit staff'),
+        content: Form(
+          key: _form,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextFormField(
+              controller: _username,
+              decoration: _dec('Username'),
+              validator: (value) => RegExp(r'^[a-z0-9._-]{3,20}$')
+                      .hasMatch((value ?? '').trim().toLowerCase())
+                  ? null
+                  : 'Use 3–20 letters, digits, dots, dashes, or underscores.',
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _displayName,
+              decoration: _dec('Display name'),
+              validator: (value) => (value ?? '').trim().length > 80
+                  ? 'Use 80 characters or fewer.'
+                  : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _password,
+              obscureText: _obscure,
+              decoration: _dec(widget.member == null
+                      ? 'Password'
+                      : 'New password (optional)')
+                  .copyWith(
+                suffixIcon: IconButton(
+                  tooltip: _obscure ? 'Show password' : 'Hide password',
+                  icon:
+                      Icon(_obscure ? Icons.visibility_off : Icons.visibility),
+                  onPressed: () => setState(() => _obscure = !_obscure),
+                ),
+              ),
+              validator: (value) =>
+                  widget.member != null && (value ?? '').isEmpty
+                      ? null
+                      : ((value ?? '').length < 6
+                          ? 'Enter at least 6 characters.'
+                          : null),
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              if (!_form.currentState!.validate()) return;
+              Navigator.pop(context, (
+                username: _username.text.trim().toLowerCase(),
+                displayName: _displayName.text.trim(),
+                password: _password.text,
+              ));
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      );
 }

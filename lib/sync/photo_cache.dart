@@ -47,6 +47,8 @@ class PhotoCache {
         return null;
       }
 
+      // Keep the in-flight future shared with callers.
+      // ignore: unawaited_return_in_try_block
       return _pending.putIfAbsent(
         localId,
         () => _download(localId, remotePath)

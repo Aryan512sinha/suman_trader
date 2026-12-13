@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shimmer/shimmer.dart';
@@ -8,6 +7,7 @@ import 'package:shimmer/shimmer.dart';
 import '../../constants.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
+import '../../state/auth_session.dart';
 import '../../state/stock_store.dart';
 import '../../design/st_tokens.dart';
 import '../../design/st_widgets.dart';
@@ -16,11 +16,8 @@ import '../../utils/image_store.dart';
 import '../../utils/stock_filters.dart';
 import '../../widgets/bangle_card.dart';
 import '../../widgets/stock_filter_bar.dart';
-import '../../widgets/sell_sheet.dart';
-import '../../state/auth_session.dart';
 import '../../sync/sync_reload_mixin.dart';
 import 'add_edit_screen.dart';
-import '../auth/login_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -30,7 +27,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen>
-    with SyncAndReloadMixin<HomeScreen> {
+    with SingleTickerProviderStateMixin, SyncAndReloadMixin<HomeScreen> {
   final StockStore _stock = StockStore();
   final TextEditingController _searchController = TextEditingController();
   Timer? _searchTimer;
@@ -42,7 +39,11 @@ class _HomeScreenState extends State<HomeScreen>
   List<StockPhotoMatch>? _photoMatches;
   bool _isGrid = false;
   bool _loading = true;
-  bool _didAnimateFirstLoad = false;
+  late final _stockFade = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 150),
+    value: 1,
+  );
 
   // Derived values are refreshed only when data or filters change, never in build().
   List<Bangle> _visible = [];
@@ -64,6 +65,7 @@ class _HomeScreenState extends State<HomeScreen>
     _searchTimer?.cancel();
     _searchController.dispose();
     _stock.dispose();
+    _stockFade.dispose();
     super.dispose();
   }
 
@@ -104,16 +106,13 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _loadInitial() async {
     final data = await DbHelper.instance.getAll(includeEmbeddings: false);
     if (!mounted) return;
+    if (_loading &&
+        data.isNotEmpty &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      _stockFade.forward(from: 0);
+    }
     _stock.replaceAll(data);
     setState(() => _loading = false);
-    _startStaggerTimer();
-  }
-
-  void _startStaggerTimer() {
-    if (_didAnimateFirstLoad || _stock.items.value.isEmpty) return;
-    Future.delayed(const Duration(milliseconds: 700), () {
-      if (mounted) setState(() => _didAnimateFirstLoad = true);
-    });
   }
 
   Future<void> _openForm([Bangle? bangle]) async {
@@ -123,47 +122,15 @@ class _HomeScreenState extends State<HomeScreen>
     }
     final saved = await Navigator.push<Bangle?>(
       context,
-      MaterialPageRoute(builder: (_) => AddEditScreen(bangle: bangle)),
+      MaterialPageRoute(
+        builder: (_) => AddEditScreen(
+          bangle: bangle,
+          addedBy: AuthSession.instance.userId ?? 'staff',
+        ),
+      ),
     );
     if (saved == null || !mounted) return;
     _stock.upsert(saved);
-  }
-
-  Future<void> _sell(Bangle b) async {
-    final input = await showSellSheet(context, b);
-    if (input == null || !mounted) return;
-
-    final sale = await commitStockSale(
-      id: b.id!,
-      availableSets: b.sets,
-      availableBoxes: b.boxes,
-      setsInput: input.sets.toString(),
-      boxesInput: input.boxes.toString(),
-    );
-    if (sale == null || !mounted) return;
-
-    final remainingSets = b.sets - sale.sets;
-    final remainingBoxes = b.boxes - sale.boxes;
-    HapticFeedback.lightImpact();
-    _stock.setStock(
-      b.id!,
-      sets: remainingSets,
-      boxes: remainingBoxes,
-    );
-
-    _showUndoSnack(
-      'Sold ${sale.sets} sets and ${sale.boxes} boxes · $remainingSets sets and $remainingBoxes boxes left',
-      () async {
-        await DbHelper.instance.restoreStock(
-          b.id!,
-          sets: b.sets,
-          boxes: b.boxes,
-        );
-        if (mounted) {
-          _stock.setStock(b.id!, sets: b.sets, boxes: b.boxes);
-        }
-      },
-    );
   }
 
   Future<void> _delete(Bangle b) async {
@@ -226,16 +193,6 @@ class _HomeScreenState extends State<HomeScreen>
     });
   }
 
-  void _logout() {
-    AuthSession.instance.logout();
-    if (mounted) {
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const LoginScreen()),
-        (route) => false,
-      );
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final scores = {
@@ -243,6 +200,9 @@ class _HomeScreenState extends State<HomeScreen>
         match.bangle.id: match.score,
     };
     final hasItems = _stock.items.value.isNotEmpty;
+    final stockOpacity = MediaQuery.disableAnimationsOf(context)
+        ? kAlwaysCompleteAnimation
+        : _stockFade;
     return Scaffold(
       backgroundColor: STTokens.bg,
       floatingActionButton: FloatingActionButton.extended(
@@ -266,22 +226,10 @@ class _HomeScreenState extends State<HomeScreen>
                   title: 'Suman Traders',
                   actions: [
                     STHeaderAction(
-                      icon: _isGrid
-                          ? Icons.view_list_outlined
-                          : Icons.grid_view_rounded,
-                      tooltip: _isGrid ? 'Switch to list' : 'Switch to grid',
-                      onPressed: () => setState(() => _isGrid = !_isGrid),
-                    ),
-                    STHeaderAction(
                       icon: Icons.sync,
                       tooltip: syncing ? 'Syncing' : 'Sync now',
                       onPressed:
                           syncing ? () {} : () => syncAndReload(_loadInitial),
-                    ),
-                    STHeaderAction(
-                      icon: Icons.logout,
-                      tooltip: 'Logout',
-                      onPressed: _logout,
                     ),
                   ],
                 ),
@@ -294,36 +242,10 @@ class _HomeScreenState extends State<HomeScreen>
                   STTokens.zero,
                 ),
                 sliver: SliverToBoxAdapter(
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: STStat(
-                          icon: Icons.inventory_2_outlined,
-                          value: '${_summary.itemCount}',
-                          label: 'Items',
-                          compact: true,
-                        ),
-                      ),
-                      const SizedBox(width: STTokens.summaryStatGap),
-                      Expanded(
-                        child: STStat(
-                          icon: Icons.layers_outlined,
-                          value: '${_summary.totalQuantity}',
-                          label: 'Qty',
-                          compact: true,
-                        ),
-                      ),
-                      const SizedBox(width: STTokens.summaryStatGap),
-                      Expanded(
-                        child: STStat(
-                          icon: Icons.warning_amber_outlined,
-                          value: '${_summary.lowCount}',
-                          label: 'Low',
-                          compact: true,
-                          tone: STStatTone.warning,
-                        ),
-                      ),
-                    ],
+                  child: STSummaryStrip(
+                    items: _summary.itemCount,
+                    quantity: _summary.totalQuantity,
+                    low: _summary.lowCount,
                   ),
                 ),
               ),
@@ -336,6 +258,11 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
                 sliver: SliverToBoxAdapter(
                   child: StockFilterBar(
+                    staffSearch: STSearchField(
+                      controller: _searchController,
+                      hint: 'Search colour, size or note',
+                      onChanged: _onSearchChanged,
+                    ),
                     stockSnapshot: _stock.items.value,
                     type: _typeFilter,
                     matching: _photoMatches != null,
@@ -353,22 +280,22 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 ),
               ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
-                  STTokens.space16,
-                  STTokens.space12,
-                  STTokens.space16,
-                  STTokens.zero,
-                ),
-                sliver: SliverToBoxAdapter(
-                  child: STSearchField(
-                    controller: _searchController,
-                    hint: 'Search colour, size or note',
-                    onChanged: _onSearchChanged,
+              SliverToBoxAdapter(child: _filters()),
+              if (_filtersActive)
+                SliverToBoxAdapter(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: STTokens.space16),
+                      child: TextButton.icon(
+                        onPressed: _clearFilters,
+                        icon: const Icon(Icons.filter_alt_off_outlined),
+                        label: const Text('Clear filters'),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-              SliverToBoxAdapter(child: _filters()),
               if (_loading)
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(
@@ -395,17 +322,12 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 )
               else if (_visible.isEmpty)
-                SliverFillRemaining(
+                const SliverFillRemaining(
                   hasScrollBody: false,
                   child: _EmptyStockState(
                     icon: Icons.search_off_outlined,
                     title: 'No matching stock',
                     message: 'Try another search or clear the filters.',
-                    action: TextButton.icon(
-                      onPressed: _clearFilters,
-                      icon: const Icon(Icons.filter_alt_off_outlined),
-                      label: const Text('Clear filters'),
-                    ),
                   ),
                 )
               else if (_isGrid)
@@ -416,19 +338,21 @@ class _HomeScreenState extends State<HomeScreen>
                     STTokens.space16,
                     STTokens.space32 * 3,
                   ),
-                  sliver: SliverGrid.builder(
-                    gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                      maxCrossAxisExtent: STTokens.stockGridMaxWidth,
-                      crossAxisSpacing: STTokens.space12,
-                      mainAxisSpacing: STTokens.space8,
-                      mainAxisExtent: 88 +
-                          MediaQuery.textScalerOf(context)
-                              .scale(_photoMatches == null ? 28 : 44),
-                    ),
-                    itemCount: _visible.length,
-                    itemBuilder: (context, index) => _tile(
-                        _visible[index], index, scores[_visible[index].id]),
-                  ),
+                  sliver: SliverFadeTransition(
+                      opacity: stockOpacity,
+                      sliver: SliverGrid.builder(
+                        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: STTokens.stockGridMaxWidth,
+                          crossAxisSpacing: STTokens.space12,
+                          mainAxisSpacing: STTokens.space8,
+                          mainAxisExtent: 130 +
+                              MediaQuery.textScalerOf(context)
+                                  .scale(_photoMatches == null ? 28 : 44),
+                        ),
+                        itemCount: _visible.length,
+                        itemBuilder: (context, index) =>
+                            _tile(_visible[index], scores[_visible[index].id]),
+                      )),
                 )
               else
                 SliverPadding(
@@ -438,14 +362,17 @@ class _HomeScreenState extends State<HomeScreen>
                     STTokens.space16,
                     STTokens.space32 * 3,
                   ),
-                  sliver: SliverList.builder(
-                    itemCount: _visible.length,
-                    itemBuilder: (context, index) => Padding(
-                      padding: const EdgeInsets.only(bottom: STTokens.space8),
-                      child: _tile(
-                          _visible[index], index, scores[_visible[index].id]),
-                    ),
-                  ),
+                  sliver: SliverFadeTransition(
+                      opacity: stockOpacity,
+                      sliver: SliverList.builder(
+                        itemCount: _visible.length,
+                        itemBuilder: (context, index) => Padding(
+                          padding:
+                              const EdgeInsets.only(bottom: STTokens.space8),
+                          child: _tile(
+                              _visible[index], scores[_visible[index].id]),
+                        ),
+                      )),
                 ),
             ],
           ),
@@ -454,30 +381,10 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  Widget _tile(Bangle bangle, int index, double? score) {
-    Widget child = RepaintBoundary(
-      child: KeyedSubtree(
+  Widget _tile(Bangle bangle, double? score) => RepaintBoundary(
         key: ValueKey(bangle.id),
         child: _slidableCard(bangle, score),
-      ),
-    );
-    if (_didAnimateFirstLoad || MediaQuery.disableAnimationsOf(context)) {
-      return child;
-    }
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: Duration(milliseconds: 220 + (index % 8) * 30),
-      curve: Curves.easeOutCubic,
-      builder: (context, value, child) => Opacity(
-        opacity: value,
-        child: Transform.translate(
-          offset: Offset(0, (1 - value) * STTokens.space12),
-          child: child,
-        ),
-      ),
-      child: child,
-    );
-  }
+      );
 
   Widget _filters() {
     return Padding(
@@ -490,19 +397,30 @@ class _HomeScreenState extends State<HomeScreen>
             child: STSectionLabel('Colour'),
           ),
           const SizedBox(height: STTokens.space8),
-          _chipRow(_colorOptions, _colorFilter, showDots: true, onChanged: (v) {
-            setState(() {
-              _colorFilter = v;
-              _applyFilters();
-            });
-          }),
+          Row(children: [
+            Expanded(
+                child: _chipRow(_colorOptions, _colorFilter, showDots: true,
+                    onChanged: (v) {
+              setState(() {
+                _colorFilter = v;
+                _applyFilters();
+              });
+            })),
+            IconButton(
+              icon: Icon(
+                  _isGrid ? Icons.view_list_outlined : Icons.grid_view_rounded),
+              tooltip: _isGrid ? 'Switch to list' : 'Switch to grid',
+              onPressed: () => setState(() => _isGrid = !_isGrid),
+            ),
+          ]),
           const SizedBox(height: STTokens.filterRowsGap),
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: STTokens.space16),
             child: STSectionLabel('Size'),
           ),
           const SizedBox(height: STTokens.space8),
-          _chipRow(_sizeOptions, _sizeFilter, onChanged: (v) {
+          _chipRow(_sizeOptions, _sizeFilter, allLabel: 'All sizes',
+              onChanged: (v) {
             setState(() {
               _sizeFilter = v;
               _applyFilters();
@@ -517,27 +435,21 @@ class _HomeScreenState extends State<HomeScreen>
     List<String> values,
     String selected, {
     bool showDots = false,
+    String allLabel = 'All',
     required ValueChanged<String> onChanged,
   }) {
-    final showClear = _filtersActive;
     return Padding(
       padding: const EdgeInsets.only(left: STTokens.space16),
       child: SizedBox(
         height: STTokens.chipHeight,
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
-          itemCount: values.length + (showClear ? 1 : 0),
+          itemCount: values.length,
           separatorBuilder: (_, __) => const SizedBox(width: STTokens.space8),
           itemBuilder: (context, index) {
-            if (showClear && index == values.length) {
-              return STChip(
-                label: 'Clear',
-                onTap: _clearFilters,
-              );
-            }
             final value = values[index];
             return STChip(
-              label: value,
+              label: value == 'All' ? allLabel : value,
               selected: selected == value,
               dotColor: showDots && value != 'All' ? swatchFor(value) : null,
               onTap: () => onChanged(value),
@@ -551,19 +463,6 @@ class _HomeScreenState extends State<HomeScreen>
   Widget _slidableCard(Bangle b, double? score) {
     return Slidable(
       groupTag: 'bangle-stock',
-      startActionPane: ActionPane(
-        motion: const DrawerMotion(),
-        extentRatio: 0.25,
-        children: [
-          SlidableAction(
-            onPressed: b.quantity > 0 ? (_) => _sell(b) : null,
-            backgroundColor: STTokens.primary,
-            foregroundColor: STTokens.surface,
-            icon: Icons.sell,
-            label: 'Sell',
-          ),
-        ],
-      ),
       endActionPane: ActionPane(
         motion: const DrawerMotion(),
         extentRatio: 0.25,
@@ -582,7 +481,7 @@ class _HomeScreenState extends State<HomeScreen>
         matchScore: score,
         heroTag: 'bangle-image-${b.id ?? 'new'}',
         onTap: () => _openForm(b),
-        onSell: b.sets == 0 && b.boxes == 0 ? null : () => _sell(b),
+        showSell: false,
       ),
     );
   }
@@ -644,13 +543,11 @@ class _EmptyStockState extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.message,
-    this.action,
   });
 
   final IconData icon;
   final String title;
   final String message;
-  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
@@ -690,10 +587,6 @@ class _EmptyStockState extends StatelessWidget {
               textAlign: TextAlign.center,
               style: const TextStyle(color: STTokens.inkSoft),
             ),
-            if (action != null) ...[
-              const SizedBox(height: STTokens.space12),
-              action!,
-            ],
           ],
         ),
       ),

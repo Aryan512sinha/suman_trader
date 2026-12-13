@@ -7,15 +7,17 @@ import 'package:bangle_stock/models/bangle.dart';
 import 'package:bangle_stock/models/box_inventory.dart';
 import 'package:bangle_stock/screens/auth/login_screen.dart';
 import 'package:bangle_stock/screens/admin/admin_home_screen.dart';
-import 'package:bangle_stock/screens/admin/admin_all_stock_screen.dart';
 import 'package:bangle_stock/screens/admin/admin_bill_screen.dart';
 import 'package:bangle_stock/screens/staff/add_edit_screen.dart';
 import 'package:bangle_stock/screens/staff/home_screen.dart';
 import 'package:bangle_stock/design/st_theme.dart';
+import 'package:bangle_stock/design/st_tokens.dart';
+import 'package:bangle_stock/widgets/sync_button.dart';
 import 'package:bangle_stock/design/st_widgets.dart';
 import 'package:bangle_stock/services/bangle_embedding_service.dart';
 import 'package:bangle_stock/state/auth_session.dart';
 import 'package:bangle_stock/theme/app_theme.dart';
+import 'package:bangle_stock/theme/app_colors.dart';
 import 'package:bangle_stock/utils/custom_options.dart';
 import 'package:bangle_stock/utils/stock_filters.dart';
 import 'package:bangle_stock/widgets/sell_sheet.dart';
@@ -181,6 +183,128 @@ void main() {
     expect(billRows.single['due_amount'], 47.5);
   });
 
+  for (final customerType in ['retail', 'wholesaler']) {
+    test('$customerType bills deduct three boxed variants and keep line prices',
+        () async {
+      final helper = DbHelper.instance;
+      final customerId = await helper.saveBillCustomer(
+          customerType: customerType, name: 'Variant buyer');
+      const recipe = [
+        BoxVariant(color: 'Red', size: "2'4", setsPerBox: 2),
+        BoxVariant(color: 'Blue', size: "2'6", setsPerBox: 3),
+        BoxVariant(color: 'Purple', size: "2'8", setsPerBox: 1),
+      ];
+      final bangleId = await helper.createBoxInventory(
+        cover: _seedItems().first,
+        sealedBoxes: 1,
+        variants: recipe,
+      );
+      final stock = (await helper.getBoxInventory(bangleId))!;
+      Map<String, Object?> line(int variant, int quantity, double price) => {
+            'bangle_id': bangleId,
+            'box_inventory_id': stock.id,
+            'sale_mode': 'loose',
+            'color': recipe[variant].color,
+            'size': recipe[variant].size,
+            'quantity': quantity,
+            'unit_price': price,
+          };
+      Future<int> save(List<Map<String, Object?>> items) => helper.saveBill(
+            customerId: customerId,
+            customerType: customerType,
+            items: items,
+          );
+
+      final db = await helper.db;
+      final billCount = (await db.query('local_bills')).length;
+      await expectLater(save([line(0, 1, 10), line(0, 1, 10)]),
+          throwsA(isA<ArgumentError>()));
+      await expectLater(
+          save([line(0, 1, 10), line(2, 2, 30)]),
+          throwsA(isA<StateError>().having(
+              (error) => error.message, 'message', contains("Purple · 2'8"))));
+      expect((await helper.getBoxInventory(bangleId))!.sealedBoxes, 1);
+      expect((await db.query('local_bills')).length, billCount);
+
+      final billId =
+          await save([line(0, 1, 10), line(1, 2, 20), line(2, 1, 30)]);
+      final bill =
+          (await db.query('local_bills', where: 'id = ?', whereArgs: [billId]))
+              .single;
+      expect(bill['total'], 80);
+      final items = await db.query('local_bill_items',
+          where: 'bill_id = ?', whereArgs: [billId], orderBy: 'id');
+      expect(
+          items
+              .map((item) => (item['color'], item['size'], item['line_total'])),
+          [("Red", "2'4", 10), ("Blue", "2'6", 40), ("Purple", "2'8", 30)]);
+      final remaining = (await helper.getBoxInventory(bangleId))!;
+      expect(remaining.sealedBoxes, 0);
+      expect(recipe.map(remaining.availableFor), [1, 1, 0]);
+    });
+  }
+
+  testWidgets('one boxed product adds three variant cards in both bill flows',
+      (tester) async {
+    late Bangle cover;
+    await tester.runAsync(() async {
+      final helper = DbHelper.instance;
+      final id = await helper.createBoxInventory(
+        cover: _seedItems().first,
+        sealedBoxes: 1,
+        variants: const [
+          BoxVariant(color: 'Red', size: "2'4", setsPerBox: 2),
+          BoxVariant(color: 'Blue', size: "2'6", setsPerBox: 3),
+          BoxVariant(color: 'Purple', size: "2'8", setsPerBox: 1),
+        ],
+      );
+      cover = (await helper.getStockItem(id))!;
+    });
+
+    for (final flow in ['Wholesaler', 'Retail']) {
+      await tester.runAsync(() async {
+        await tester.pumpWidget(MaterialApp(
+          theme: STTheme.light,
+          home: AdminBillScreen(key: ValueKey(flow), initialBangle: cover),
+        ));
+        for (var i = 0;
+            i < 100 &&
+                find.text('Add another colour / size').evaluate().isEmpty;
+            i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await tester.pump();
+        }
+      });
+      await tester.pumpAndSettle();
+      if (flow == 'Retail') {
+        await tester.runAsync(() async {
+          await tester.tap(find.text('Retail'));
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await tester.pump();
+        });
+      }
+      final addVariant = find.text('Add another colour / size');
+      for (var i = 0; i < 2; i++) {
+        await tester.ensureVisible(addVariant);
+        await tester.pumpAndSettle();
+        await tester.tap(addVariant);
+        await tester.pumpAndSettle();
+      }
+      expect(find.byTooltip('Remove bangle'), findsNWidgets(3));
+      for (final label in ["Red · 2'4", "Blue · 2'6", "Purple · 2'8"]) {
+        expect(find.text(label), findsWidgets);
+      }
+      await tester.ensureVisible(addVariant);
+      await tester.pumpAndSettle();
+      await tester.tap(addVariant);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('already on this bill'), findsOneWidget);
+      expect(find.byTooltip('Remove bangle'), findsNWidgets(3));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   test('loose box sale opens a box and preserves its remaining variants',
       () async {
     final customerId = await DbHelper.instance.saveBillCustomer(
@@ -333,19 +457,31 @@ void main() {
 
     await tester.pumpWidget(BangleApp(cloudReady: Completer<bool>().future));
     expect(tester.takeException(), isNull);
-    expect(find.text('Welcome back'), findsOneWidget);
+    expect(find.text('Suman Traders'), findsOneWidget);
   });
 
-  testWidgets('admin opens inventory and can reach green-themed settings',
+  testWidgets('admin opens inventory and can reach themed settings',
       (tester) async {
     AuthSession.instance.login(AppRole.admin);
     addTearDown(AuthSession.instance.logout);
+
+    await tester.runAsync(() async {
+      final db = await DbHelper.instance.db;
+      await db.insert('profiles_cache', {'id': 'alice-id', 'username': 'alice'},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await db.insert('profiles_cache', {'id': 'bob-id', 'username': 'bob'},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await db.update('bangles', {'added_by': 'alice-id'},
+          where: "color = 'Blue'");
+      await db.update('bangles', {'added_by': 'bob-id'},
+          where: "color = 'Gold'");
+    });
 
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light,
         home: const AdminHomeScreen(),
-        localizationsDelegates: <LocalizationsDelegate<dynamic>>[
+        localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
           ...GlobalMaterialLocalizations.delegates,
         ],
         supportedLocales: const [Locale('en', 'US')],
@@ -358,16 +494,24 @@ void main() {
 
     expect(find.text('Inventory'), findsWidgets);
     expect(find.byTooltip('Settings'), findsOneWidget);
-    expect(find.text('Bangle type'), findsOneWidget);
-    expect(find.byType(AdminAllStockScreen, skipOffstage: false), findsNothing);
+    expect(find.text('BANGLE TYPE'), findsOneWidget);
+    expect(find.text('All Stock'), findsNothing);
+    expect(find.textContaining('Added by alice'), findsOneWidget);
+    expect(find.textContaining('Added by bob'), findsOneWidget);
+    expect(find.byTooltip('Logout'), findsOneWidget);
     expect(find.byType(AdminBillScreen, skipOffstage: false), findsNothing);
     expect(find.text('Find by photo'), findsOneWidget);
     expect(find.text(kAllTypes), findsOneWidget);
     expect(AppTheme.light.colorScheme.primary, AppColors.darkGreen);
 
-    await tester.tap(find.text('Bill').last);
-    await tester.pump();
+    await tester.fling(find.byType(PageView), const Offset(-550, 0), 1200);
+    await tester.pumpAndSettle();
+    expect(tester.widget<STBottomNav>(find.byType(STBottomNav)).index, 1);
     expect(find.text('New bill'), findsOneWidget);
+    expect(find.byTooltip('Logout'), findsOneWidget);
+    final syncIcon = find.descendant(
+        of: find.byType(SyncButton), matching: find.byIcon(Icons.sync));
+    expect(tester.widget<Icon>(syncIcon).color, STTokens.primary);
     expect(find.text('Choose wholesaler'), findsOneWidget);
     expect(find.text('Subtotal'), findsOneWidget);
     expect(find.text('Discount %'), findsOneWidget);
@@ -384,29 +528,23 @@ void main() {
     expect(find.text('Due'), findsNothing);
     expect(find.text('Discount %'), findsNothing);
 
-    await tester.tap(find.text('Inventory').last);
-    await tester.pump();
+    await tester.fling(find.byType(PageView), const Offset(550, 0), 1200);
+    await tester.pumpAndSettle();
     expect(find.byType(AdminBillScreen, skipOffstage: false), findsOneWidget);
-    await tester.runAsync(() async {
-      await tester.tap(find.text('Bill').last);
-      await tester.pump();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
+    await tester.tap(find.text('Bill').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final pager = tester.widget<PageView>(find.byType(PageView)).controller!;
+    expect(pager.page, inExclusiveRange(0, 1));
+    await tester.pumpAndSettle();
     expect(find.text('Choose retailer'), findsOneWidget);
-    final tabFade = find
-        .ancestor(
-            of: find.byType(IndexedStack),
-            matching: find.byType(FadeTransition))
-        .first;
-    expect(tester.widget<FadeTransition>(tabFade).opacity.value, lessThan(1));
-    await tester.pump(const Duration(milliseconds: 160));
-    expect(tester.widget<FadeTransition>(tabFade).opacity.value, 1);
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pump();
     await tester.tap(find.text('Inventory').last);
     await tester.pump();
-    expect(tester.widget<FadeTransition>(tabFade).opacity.value, 1);
+    expect(pager.page, 0);
     await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 120)));
     await tester.pump();
@@ -414,6 +552,73 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
     expect(find.text('Change username'), findsOneWidget);
+  });
+
+  testWidgets('admin tabs and Staff Home fit at 360 dp with 1.3x text',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 700);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    Future<void> flushData() async {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 120)));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+    }
+
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+          MaterialApp(theme: STTheme.light, home: const AdminHomeScreen()));
+    });
+    await flushData();
+    for (final tab in ['Bill', 'Wholesalers', 'Income', 'Inventory']) {
+      await tester.runAsync(() async {
+        await tester.tap(find.descendant(
+            of: find.byType(STBottomNav), matching: find.text(tab)));
+        await tester.pump();
+      });
+      await flushData();
+    }
+
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+          MaterialApp(theme: STTheme.light, home: const HomeScreen()));
+    });
+    await flushData();
+    expect(find.byType(STSummaryStrip), findsOneWidget);
+    expect(find.text('Sell'), findsNothing);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Add stock'));
+      await tester.pump();
+    });
+    await flushData();
+    final notes =
+        find.widgetWithText(TextFormField, 'Design, price or notes (optional)');
+    await tester.pumpAndSettle();
+    final editorScroll = find
+        .descendant(
+          of: find.byType(AddEditScreen),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(notes, 180, scrollable: editorScroll);
+    await tester.pumpAndSettle();
+    expect(notes.hitTestable(), findsOneWidget);
+    await tester.tap(notes);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 290);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(notes);
+    await tester.pumpAndSettle();
+    expect(notes.hitTestable(), findsOneWidget);
+    expect(find.text('Save').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('search and colour/size filters return the expected items', () async {
@@ -502,7 +707,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(STStockCard, 'Blue'), findsOneWidget);
     expect(tester.takeException(), isNull);
-    await tester.tap(find.text('Find by photo'));
+    await tester.tap(find.byTooltip('Find by photo'));
     await tester.pumpAndSettle();
     expect(find.text('Camera'), findsOneWidget);
     expect(find.text('Gallery'), findsOneWidget);
@@ -543,11 +748,11 @@ void main() {
       (tester) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
-        darkTheme: AppTheme.dark,
+        theme: ThemeData.dark(),
+        darkTheme: ThemeData.dark(),
         themeMode: ThemeMode.dark,
         home: const LoginScreen(),
-        localizationsDelegates: <LocalizationsDelegate<dynamic>>[
+        localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
           ...GlobalMaterialLocalizations.delegates,
         ],
         supportedLocales: const [Locale('en', 'US')],

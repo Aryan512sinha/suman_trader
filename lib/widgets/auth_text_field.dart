@@ -1,3 +1,4 @@
+import '../design/st_tokens.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_colors.dart';
@@ -56,7 +57,7 @@ class AuthTextField extends StatelessWidget {
           style: const TextStyle(color: AppColors.authInputText),
           decoration: InputDecoration(
             filled: true,
-            fillColor: Colors.white,
+            fillColor: STTokens.surface,
             hintText: label,
             hintStyle: const TextStyle(color: AppColors.authHint),
             errorText: errorText,
@@ -98,9 +99,7 @@ class AuthVisibilityToggle extends StatelessWidget {
       tooltip: obscure ? 'Show password' : 'Hide password',
       onPressed: onToggle,
       icon: Icon(
-        obscure
-            ? Icons.visibility_off_outlined
-            : Icons.visibility_outlined,
+        obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined,
         color: AppColors.authSuffix,
       ),
     );

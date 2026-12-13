@@ -1,3 +1,4 @@
+import '../design/st_tokens.dart';
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -34,8 +35,7 @@ mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         content: Text(msg),
-        backgroundColor:
-            error ? const Color(0xFFB3261E) : const Color(0xFF0F4D3A),
+        backgroundColor: error ? STTokens.danger : STTokens.primary,
         duration: const Duration(seconds: 5),
       ));
   }

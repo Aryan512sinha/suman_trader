@@ -1,8 +1,12 @@
+import '../../services/billing_calculations.dart';
+import 'package:intl/intl.dart';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:printing/printing.dart';
 
+import '../../design/st_widgets.dart';
+import '../../design/st_tokens.dart';
 import '../../db/billing_repository.dart';
 import '../../services/bill_pdf_service.dart';
 import '../../services/bill_share_service.dart';
@@ -123,15 +127,15 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.cream,
-      appBar: AppBar(
-        backgroundColor: AppColors.darkGreen,
-        foregroundColor: Colors.white,
-        title: Text('Bill #${widget.billId}'),
+      appBar: STHeader(
+        eyebrow: 'Admin',
+        showBack: true,
+        title: 'Bill #${widget.billId}',
         actions: [
-          IconButton(
+          STHeaderAction(
             onPressed: _editShopDetails,
             tooltip: 'Edit shop details',
-            icon: const Icon(Icons.storefront_outlined),
+            icon: Icons.storefront_outlined,
           ),
         ],
       ),
@@ -148,45 +152,61 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
           final data = snapshot.data!;
           return Column(
             children: [
+              if (data.bill['will_pay_on'] case final int expected)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                      'Expected date: ${DateFormat.yMMMd().format(kolkataDate(DateTime.fromMillisecondsSinceEpoch(expected)))}'),
+                ),
               Expanded(
                 child: PdfPreview(
                   build: (_) async => data.pdfBytes,
                   pdfFileName: 'Bill-${widget.billId}.pdf',
                 ),
               ),
-              SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: () => _print(data),
-                        icon: const Icon(Icons.print),
-                        label: const Text('Print'),
+              ColoredBox(
+                  color: STTokens.surface,
+                  child: SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: () => _print(data),
+                            icon: const Icon(Icons.print),
+                            label: const Text('Print'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => _share(data),
+                            icon: const Icon(Icons.share),
+                            label: const Text('Share on WhatsApp'),
+                          ),
+                          PopupMenuButton<bool>(
+                            tooltip: 'More receipt actions',
+                            onSelected: (contactCustomer) {
+                              if (contactCustomer) {
+                                _whatsApp(data);
+                              } else {
+                                _share(data);
+                              }
+                            },
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(
+                                value: true,
+                                child: Text('WhatsApp this customer'),
+                              ),
+                              PopupMenuItem(
+                                  value: false, child: Text('Save PDF')),
+                            ],
+                          ),
+                        ],
                       ),
-                      OutlinedButton.icon(
-                        onPressed: () => _share(data),
-                        icon: const Icon(Icons.share),
-                        label: const Text('Share on WhatsApp'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () => _whatsApp(data),
-                        icon: const Icon(Icons.chat),
-                        label: const Text('WhatsApp this customer'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () => _share(data),
-                        icon: const Icon(Icons.save_alt),
-                        label: const Text('Save PDF'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+                    ),
+                  )),
             ],
           );
         },

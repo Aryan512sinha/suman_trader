@@ -110,13 +110,15 @@ void main() {
   });
 
   Future<int> createBill({
+    String customerType = 'wholesaler',
     double paid = 0,
     double discount = 0,
     String mode = defaultPaymentMode,
     String instant = '2026-12-10T10:00:00+05:30',
+    DateTime? expectedDate,
   }) async {
     final customerId = await DbHelper.instance.saveBillCustomer(
-      customerType: 'wholesaler',
+      customerType: customerType,
       name: 'Income customer',
     );
     final stockId = await DbHelper.instance.insert(Bangle(
@@ -128,8 +130,9 @@ void main() {
     ));
     return DbHelper.instance.saveBill(
       customerId: customerId,
-      customerType: 'wholesaler',
+      customerType: customerType,
       createdAt: DateTime.parse(instant),
+      expectedDate: expectedDate,
       paidAmount: paid,
       discountPercent: discount,
       paymentMode: mode,
@@ -138,6 +141,19 @@ void main() {
       ],
     );
   }
+
+  test('expected payment date is optional and cannot precede the bill',
+      () async {
+    final expectedDate = DateTime(2026, 12, 10);
+    final bill = await BillingRepository()
+        .getBill(await createBill(expectedDate: expectedDate));
+    expect(bill!['will_pay_on'],
+        DateTime.parse('2026-12-10T00:00:00+05:30').millisecondsSinceEpoch);
+    await expectLater(
+      createBill(expectedDate: expectedDate.subtract(const Duration(days: 1))),
+      throwsA(isA<ArgumentError>()),
+    );
+  });
 
   Future<IncomeTotals> income(DateTime date, IncomePeriod period) async =>
       calculateIncomeTotals(
@@ -178,6 +194,46 @@ void main() {
       mode: mode,
     );
   }
+
+  test('wholesaler contact edit preserves identity and balance', () async {
+    final helper = DbHelper.instance;
+    final id = await helper.saveWholesaler(
+        name: 'Locked shop',
+        firmName: 'Firm',
+        gstNo: '123456789012345',
+        openingDue: 50);
+    await helper.updateWholesalerContact(id,
+        phone: '9876543210', address: 'New address');
+    final profile =
+        (await db.query('wholesalers', where: 'id = ?', whereArgs: [id]))
+            .single;
+    expect(profile['name'], 'Locked shop');
+    expect(profile['firm_name'], 'Firm');
+    expect(profile['gst_no'], '123456789012345');
+    expect(profile['phone'], '9876543210');
+    expect(profile['address'], 'New address');
+    expect((await helper.getWholesalerTotals([profile]))[id]!.due, 50);
+    await expectLater(
+        helper.updateWholesalerContact(id, phone: '123'), throwsArgumentError);
+  });
+
+  test('retail bill records full payment and appears once in Income', () async {
+    final id = await createBill(customerType: 'retail', mode: 'online');
+    final bill = (await BillingRepository().getBill(id))!;
+    expect(bill['paid_amount'], 10000);
+    expect(bill['due_amount'], 0);
+
+    final date = DateTime(2026, 12, 10);
+    final totals =
+        await DbHelper.instance.getIncomeTotals(date, IncomePeriod.day);
+    expect(totals.online, 10000);
+    expect(totals.cash, 0);
+    final transactions =
+        await DbHelper.instance.getIncomeTransactions(date, IncomePeriod.day);
+    expect(transactions.single['bill_id'], id);
+    expect(transactions.single['amount'], 10000);
+    expect(await db.query('payments'), isEmpty);
+  });
 
   test('full, partial and discounted upfront receipts count once', () async {
     final date = DateTime(2026, 12, 10);
@@ -305,6 +361,21 @@ void main() {
 
   testWidgets('Income reloads received amounts when its tab becomes active',
       (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 620);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    Future<void> waitForIncome([String label = 'Total received']) async {
+      for (var i = 0; i < 100 && find.text(label).evaluate().isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+      expect(find.text(label), findsWidgets);
+    }
+
     Widget screen(bool active) => MaterialApp(
           theme: STTheme.light,
           home: AdminIncomeScreen(active: active),
@@ -314,25 +385,29 @@ void main() {
       await DbHelper.instance
           .saveWholesaler(name: 'Opening only', openingDue: 125.75);
       await tester.pumpWidget(screen(true));
-      await DbHelper.instance.getIncomePayments();
-      await DbHelper.instance.getOutstandingWholesalerDue();
-      await tester.pumpAndSettle();
+      await waitForIncome();
     });
+    await tester.scrollUntilVisible(
+        find.text('No income for this period'), 120);
     expect(find.text('No income for this period'), findsOneWidget);
     expect(find.text('Outstanding due'), findsOneWidget);
     expect(find.text('₹125.75'), findsOneWidget);
 
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 600));
+    await tester.pumpAndSettle();
     await tester.pumpWidget(screen(false));
+    late int latestBill;
     await tester.runAsync(() async {
       final receiptDate = DateTime.now().toIso8601String();
       await createBill(paid: 9500, discount: 5, instant: receiptDate);
-      await createBill(paid: 10000, instant: receiptDate);
+      latestBill = await createBill(paid: 10000, instant: receiptDate);
       await tester.pumpWidget(screen(true));
-      await DbHelper.instance.getIncomePayments();
-      await DbHelper.instance.getOutstandingWholesalerDue();
-      await tester.pumpAndSettle();
+      await waitForIncome('₹19,500.00');
     });
     expect(find.text('₹19,500.00'), findsWidgets);
+    await tester.scrollUntilVisible(find.text('Bill #$latestBill · Cash'), 120);
+    expect(find.text('Income customer'), findsWidgets);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('wholesaler forms keep actions visible above the keyboard',
@@ -360,7 +435,7 @@ void main() {
 
     final dueField = find.widgetWithText(TextField, 'Due amount (₹)');
     final save = find.widgetWithText(FilledButton, 'Save');
-    await tester.tap(find.text('Add wholesaler'));
+    await tester.tap(find.byTooltip('Add wholesaler'));
     await tester.pumpAndSettle();
     tester.view.viewInsets = const FakeViewPadding(bottom: 300);
     await tester.pumpAndSettle();
@@ -376,9 +451,19 @@ void main() {
     tester.view.resetViewInsets();
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Existing shop'));
+    await tester.tap(find.byTooltip('Wholesaler actions'));
     await tester.pumpAndSettle();
+    expect(find.text('Delete'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Edit'));
+      for (var i = 0; i < 100 && dueField.evaluate().isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+    });
     expect(tester.widget<TextField>(dueField).controller!.text, '45.67');
+    expect(tester.widget<TextField>(dueField).readOnly, isTrue);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
@@ -390,8 +475,14 @@ void main() {
       await tester.pumpAndSettle();
     });
     expect(find.text('Due: ₹45.67'), findsOneWidget);
+    final amount = find.widgetWithText(TextField, 'Amount');
+    await tester.ensureVisible(amount);
+    await tester.tap(amount);
     tester.view.viewInsets = const FakeViewPadding(bottom: 300);
     await tester.pumpAndSettle();
+    await tester.ensureVisible(amount);
+    await tester.pumpAndSettle();
+    expect(amount.hitTestable(), findsOneWidget);
     expect(save.hitTestable(), findsOneWidget);
     expect(find.text('Cancel').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);

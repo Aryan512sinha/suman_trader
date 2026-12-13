@@ -3,14 +3,14 @@ import 'package:material_ui/material_ui.dart';
 import '../../constants.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
-import '../../state/auth_session.dart';
+import '../../design/st_widgets.dart';
 import '../../sync/sync_reload_mixin.dart';
+import '../../sync/sync_service.dart';
 import '../../theme/app_colors.dart';
 import '../../utils/stock_filters.dart';
 import '../../widgets/bangle_card.dart';
 import '../../widgets/stock_filter_bar.dart';
 import '../../widgets/sync_button.dart';
-import '../auth/login_screen.dart';
 import 'admin_settings_screen.dart';
 import 'admin_bill_screen.dart';
 
@@ -24,6 +24,7 @@ class AdminInventoryScreen extends StatefulWidget {
 class _AdminInventoryScreenState extends State<AdminInventoryScreen>
     with SyncAndReloadMixin<AdminInventoryScreen> {
   List<Bangle> _items = [];
+  Map<String, String> _staffNames = {};
   String _selectedType = kAllTypes;
   String? _loadError;
   List<StockPhotoMatch>? _photoMatches;
@@ -33,6 +34,29 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
   void initState() {
     super.initState();
     _loadInventory();
+    _refreshStaffNames();
+  }
+
+  Future<void> _refreshStaffNames() async {
+    Future<void> readCache() async {
+      final rows = await (await DbHelper.instance.db).query('profiles_cache');
+      if (!mounted) return;
+      setState(() {
+        _staffNames = {
+          for (final row in rows)
+            row['id'] as String: row['username'] as String,
+        };
+      });
+    }
+
+    try {
+      await readCache();
+      if (!mounted) return;
+      await SyncService.instance.fetchProfiles();
+      await readCache();
+    } catch (error) {
+      debugPrint('[profiles] using cached names: $error');
+    }
   }
 
   Future<void> _loadInventory() async {
@@ -71,14 +95,6 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
     if (mounted) await _loadInventory();
   }
 
-  void _logout() {
-    AuthSession.instance.logout();
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
-      (route) => false,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final scores = {
@@ -90,48 +106,31 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
         type: _selectedType, rankedMatches: _photoMatches);
     return Scaffold(
       backgroundColor: AppColors.cream,
-      appBar: AppBar(
-        toolbarHeight: 72,
-        backgroundColor: AppColors.darkGreen,
-        foregroundColor: Colors.white,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Admin',
-              style: textTheme.labelSmall?.copyWith(
-                color: AppColors.gold,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            Text(
-              'Inventory',
-              style: textTheme.titleLarge?.copyWith(color: Colors.white),
-            ),
-          ],
-        ),
+      appBar: STHeader(
+        eyebrow: 'Admin',
+        title: 'Inventory',
         actions: [
-          SyncButton(onDone: _loadInventory, busy: syncing),
-          IconButton(
+          STHeaderAction.control(
+            control: SyncButton(
+              onDone: () =>
+                  Future.wait([_loadInventory(), _refreshStaffNames()]),
+              busy: syncing,
+            ),
+          ),
+          STHeaderAction(
             tooltip: 'Settings',
             onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => const AdminSettingsScreen(),
-              ),
+              MaterialPageRoute(builder: (_) => const AdminSettingsScreen()),
             ),
-            icon: const Icon(Icons.settings_outlined),
+            icon: Icons.settings_outlined,
           ),
-          IconButton(
-            tooltip: 'Logout',
-            onPressed: _logout,
-            icon: const Icon(Icons.logout),
-          ),
-          const SizedBox(width: 4),
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: () => refreshLocalThenSync(_loadInventory),
+        onRefresh: () => Future.wait([
+          refreshLocalThenSync(_loadInventory),
+          _refreshStaffNames(),
+        ]),
         child: ListView.builder(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
@@ -144,6 +143,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
               return Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: StockFilterBar(
+                    inventoryLayout: true,
                     stockSnapshot: _items,
                     type: _selectedType,
                     onTypeChanged: (type) =>
@@ -174,7 +174,10 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
                 bangle: item,
                 onSell: () => _startBill(item),
                 matchScore: scores[item.id],
-                detail: item.description.isEmpty ? null : item.description,
+                detail: [
+                  'Added by ${_staffNames[item.addedBy] ?? 'Unknown staff'}',
+                  if (item.description.isNotEmpty) item.description,
+                ].join(' · '),
               ),
             );
           },

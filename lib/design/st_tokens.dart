@@ -2,25 +2,28 @@ import 'package:material_ui/material_ui.dart';
 
 /// All app colors live here so the full palette can be changed in one place.
 abstract final class STTokens {
-  static const Color primary = Color(0xFF0F4D3A);
-  static const Color primaryDark = Color(0xFF0A3B2C);
-  static const Color primaryDeep = Color(0xFF072A20);
-  static const Color primaryMid = Color(0xFF17694F);
-  static const Color primaryTint = Color(0xFFDCEBE3);
-  static const Color primarySoft = Color(0xFFEEF5F1);
+  static const Color primary = Color(0xFF203B55);
+  static const Color onPrimary = surface;
+  static const Color primaryDark = Color(0xFF182F45);
+  static const Color primaryDeep = Color(0xFF122438);
+  static const Color primaryMid = Color(0xFF365A78);
+  static const Color tint = Color(0xFFDCE7F1);
+  static const Color primaryTint = tint;
+  static const Color primarySoft = Color(0xFFEDF3F8);
 
-  static const Color accent = Color(0xFFC9A24B);
-  static const Color accentOnDark = Color(0xFFE3C77A);
-  static const Color accentText = Color(0xFF7A5C14);
+  static const Color accent = Color(0xFFA97D36);
+  static const Color accentOnDark = Color(0xFFF2D699);
+  static const Color accentText = Color(0xFF76521E);
 
-  static const Color bg = Color(0xFFF8F4E9);
+  static const Color background = Color(0xFFF4F6F8);
+  static const Color bg = background;
   static const Color surface = Color(0xFFFFFFFF);
-  static const Color sand = Color(0xFFF0E8D2);
-  static const Color line = Color(0xFFE8E0C8);
+  static const Color sand = Color(0xFFE9EEF3);
+  static const Color line = Color(0xFFD7E0E8);
 
-  static const Color ink = Color(0xFF1B1D1A);
-  static const Color inkSoft = Color(0xFF5D5F56);
-  static const Color inkFaint = Color(0xFF8A8B80);
+  static const Color ink = Color(0xFF192C3D);
+  static const Color inkSoft = Color(0xFF4C5F70);
+  static const Color inkFaint = Color(0xFF607385);
 
   static const Color success = Color(0xFF25694A);
   static const Color successTint = Color(0xFFE2F0E7);
@@ -29,15 +32,24 @@ abstract final class STTokens {
   static const Color danger = Color(0xFFB3261E);
   static const Color dangerTint = Color(0xFFF8E0DD);
 
+  static const Color photoBackdrop = Colors.black;
   static const Color transparent = Color(0x00000000);
   static const Color scrim = Color(0x52000000);
-  static const Color softShadow = Color(0x14072A20);
-  static const Color liftShadow = Color(0x24072A20);
+  static const Color softShadow = Color(0x14122438);
+  static const Color liftShadow = Color(0x24122438);
   static const Color actionSurface = Color(0x24FFFFFF);
 
+  static AnimationStyle sheetMotion(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : const AnimationStyle(
+              duration: Duration(milliseconds: 220),
+              reverseDuration: Duration(milliseconds: 180),
+            );
+
   static const double radiusSm = 12;
-  static const double radiusMd = 16;
-  static const double radiusLg = 22;
+  static const double radiusMd = 14;
+  static const double radiusLg = 20;
   static const double radiusXl = 28;
   static const double radiusQty = 10;
   static const double radiusPill = 999;
@@ -69,18 +81,18 @@ abstract final class STTokens {
 
   static const double headerActionSize = 44;
   static const double headerEyebrowSize = 11;
-  static const double headerTitleSize = 28;
+  static const double headerTitleSize = 26;
   static const double sectionLabelSize = 11.5;
   static const double statIconSize = 28;
   static const double statValueSize = 19;
   static const double statLabelSize = 11;
   static const double searchFieldHeight = 48;
-  static const double chipHeight = 44;
-  static const double badgeTextSize = 11.5;
-  static const double stockPhotoSize = 64;
+  static const double chipHeight = 40;
+  static const double badgeTextSize = 11;
+  static const double stockPhotoSize = 72;
   static const double stockTitleSize = 16;
   static const double stockSubtitleSize = 12.5;
-  static const double sellButtonHeight = 36;
+  static const double sellButtonHeight = 44;
   static const double bottomNavHeight = 72;
   static const double bottomNavLabelSize = 11;
   static const double navIndicatorHeight = 3;
@@ -91,7 +103,8 @@ abstract final class STTokens {
   static const double chipDotSize = 10;
   static const double stockDotSize = 8;
 
-  static const String headingFont = 'Poppins';
+  static const String headingFont = 'Playfair Display';
+  static const numberFeatures = [FontFeature.tabularFigures()];
   static const String bodyFont = 'Poppins';
   static const String amountFont = 'Playfair Display';
   static const FontWeight regularWeight = FontWeight.w500;

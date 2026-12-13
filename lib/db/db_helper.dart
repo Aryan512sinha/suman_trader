@@ -566,16 +566,40 @@ class DbHelper {
     }
   }
 
+  // Retail receipts are stored on the bill so they sync with it. Wholesaler
+  // receipts come from the payment ledger.
+  static const _incomeReceipts = '''
+    SELECT p.id, p.bill_id, p.amount, p.mode, p.paid_on, p.deleted_at,
+           COALESCE(b.customer_name, w.name) AS customer
+    FROM payments p
+    LEFT JOIN local_bills b ON b.id = p.bill_id
+    LEFT JOIN wholesalers w ON w.id = p.wholesaler_id
+    WHERE p.deleted_at IS NULL
+      AND (p.bill_id IS NULL OR (b.id IS NOT NULL AND b.deleted_at IS NULL))
+    UNION ALL
+    SELECT b.id, b.id, b.paid_amount, b.payment_mode, b.created_at,
+           b.deleted_at, b.customer_name
+    FROM local_bills b
+    WHERE b.customer_type = 'retail' AND b.deleted_at IS NULL AND b.paid_amount > 0
+  ''';
+
   Future<List<Map<String, Object?>>> getIncomePayments() async =>
-      (await db).rawQuery('''
-        SELECT p.* FROM payments p
-        LEFT JOIN local_bills b ON b.id = p.bill_id
-        WHERE p.deleted_at IS NULL
-          AND (p.bill_id IS NULL OR (b.id IS NOT NULL AND b.deleted_at IS NULL))
-      ''');
+      (await db).rawQuery(_incomeReceipts);
 
   Future<IncomeTotals> getIncomeTotals(
       DateTime selected, IncomePeriod period) async {
+    final row = (await (await db).rawQuery('''
+      SELECT COALESCE(SUM(CASE WHEN mode = 'online' THEN amount ELSE 0 END),0) AS online,
+        COALESCE(SUM(CASE WHEN mode = 'online' THEN 0 ELSE amount END),0) AS cash
+      FROM ($_incomeReceipts)
+      WHERE paid_on >= ? AND paid_on < ?
+    ''', _incomeRange(selected, period))).single;
+    return IncomeTotals(
+        online: (row['online'] as num).toDouble(),
+        cash: (row['cash'] as num).toDouble());
+  }
+
+  List<int> _incomeRange(DateTime selected, IncomePeriod period) {
     final month = period == IncomePeriod.year ? 1 : selected.month;
     final day = period == IncomePeriod.day ? selected.day : 1;
     final start = DateTime.utc(selected.year, month, day);
@@ -584,17 +608,25 @@ class DbHelper {
       IncomePeriod.month => DateTime.utc(selected.year, month + 1),
       IncomePeriod.year => DateTime.utc(selected.year + 1),
     };
-    final row = (await (await db).rawQuery('''
-      SELECT COALESCE(SUM(CASE WHEN p.mode = 'online' THEN p.amount ELSE 0 END),0) AS online,
-        COALESCE(SUM(CASE WHEN p.mode = 'online' THEN 0 ELSE p.amount END),0) AS cash
-      FROM payments p LEFT JOIN local_bills b ON b.id = p.bill_id
-      WHERE p.deleted_at IS NULL AND p.paid_on >= ? AND p.paid_on < ?
-        AND (p.bill_id IS NULL OR (b.id IS NOT NULL AND b.deleted_at IS NULL))
-    ''', [kolkataMidnight(start), kolkataMidnight(end)])).single;
-    return IncomeTotals(
-        online: (row['online'] as num).toDouble(),
-        cash: (row['cash'] as num).toDouble());
+    return [kolkataMidnight(start), kolkataMidnight(end)];
   }
+
+  Future<List<Map<String, Object?>>> getIncomeTransactions(
+    DateTime selected,
+    IncomePeriod period,
+  ) async =>
+      (await db).rawQuery('''
+    SELECT receipt.amount, receipt.mode, receipt.bill_id, receipt.customer,
+           (SELECT GROUP_CONCAT(variant, ' • ') FROM (
+              SELECT TRIM(COALESCE(i.color, '') || ' ' || COALESCE(i.size, '')) AS variant
+              FROM local_bill_items i
+              WHERE i.bill_id = receipt.bill_id AND i.deleted_at IS NULL
+              ORDER BY i.id
+            ) WHERE variant <> '') AS variants
+    FROM ($_incomeReceipts) receipt
+    WHERE receipt.paid_on >= ? AND receipt.paid_on < ?
+    ORDER BY receipt.paid_on DESC, receipt.id DESC
+  ''', _incomeRange(selected, period));
 
   static const _wholesalerBalances = '''
     SELECT w.id, w.opening_due, COALESCE((
@@ -631,9 +663,19 @@ class DbHelper {
     return totals;
   }
 
-  Future<double> getOutstandingWholesalerDue() async {
+  Future<double> getOutstandingWholesalerDue() async =>
+      (await getOutstandingWholesalerSummary()).due;
+
+  Future<({double due, int count})> getOutstandingWholesalerSummary() async {
     final rows = await (await db).rawQuery(_wholesalerBalances);
-    return rows.fold<double>(0, (sum, row) => sum + _balanceFromRow(row).due);
+    var due = 0.0;
+    var count = 0;
+    for (final row in rows) {
+      final balance = _balanceFromRow(row).due;
+      due += balance;
+      if (balance > 0) count++;
+    }
+    return (due: due, count: count);
   }
 
   Future<List<Map<String, Object?>>> getOutstandingWholesalerBills(
@@ -1104,6 +1146,34 @@ class DbHelper {
     });
   }
 
+  Future<void> updateWholesalerContact(int id,
+      {String? phone, String? address, int? expectedPayDate}) async {
+    final normalizedPhone = _trimOrNull(phone);
+    if (normalizedPhone != null &&
+        !RegExp(r'^\d{7,15}$').hasMatch(normalizedPhone)) {
+      throw ArgumentError('Enter a phone number with 7 to 15 digits.');
+    }
+    await (await db).transaction((txn) async {
+      final contact = {
+        'phone': normalizedPhone,
+        'address': _trimOrNull(address)
+      };
+      final count = await txn.update(
+          'wholesalers',
+          {
+            ...contact,
+            'expected_pay_date': expectedPayDate,
+            'updated_at': DateTime.now().millisecondsSinceEpoch,
+            'is_dirty': 1,
+          },
+          where: 'id = ? AND deleted_at IS NULL',
+          whereArgs: [id]);
+      if (count != 1) throw StateError('Wholesaler not found.');
+      await txn.update('bill_customers', contact,
+          where: 'wholesaler_id = ?', whereArgs: [id]);
+    });
+  }
+
   Future<int> saveWholesaler({
     int? id,
     required String name,
@@ -1307,6 +1377,7 @@ class DbHelper {
     double paidAmount = 0,
     String paymentMode = defaultPaymentMode,
     DateTime? createdAt,
+    DateTime? expectedDate,
   }) async {
     if (items.isEmpty) throw ArgumentError('A bill needs at least one item.');
     if (customerType != 'wholesaler' && customerType != 'retail') {
@@ -1322,9 +1393,17 @@ class DbHelper {
     }
     if (customerType == 'retail' && (discountPercent != 0 || paidAmount != 0)) {
       throw ArgumentError(
-          'Retail bills do not accept discount or payment data.');
+          'Retail bills are paid in full and do not accept a discount or a partial payment.');
     }
-    final now = (createdAt ?? DateTime.now()).millisecondsSinceEpoch;
+    final billDate = createdAt ?? DateTime.now();
+    final dueDate = expectedDate == null ? null : kolkataMidnight(expectedDate);
+    if (dueDate != null &&
+        (customerType != 'wholesaler' ||
+            dueDate < kolkataMidnight(kolkataDate(billDate)))) {
+      throw ArgumentError(
+          'Expected date must be on or after the wholesaler bill date.');
+    }
+    final now = billDate.millisecondsSinceEpoch;
     final d = await db;
     return d.transaction((txn) async {
       final customers = await txn.query(
@@ -1353,6 +1432,7 @@ class DbHelper {
       final stockByBangle = <int, Map<String, Object?>>{};
       final soldByBangle = <int, Map<String, int>>{};
       var total = 0.0;
+      final boxLines = <(String, Object?, Object?, Object?)>{};
       for (final item in items) {
         final bangleId = item['bangle_id'];
         final sets = item['sets'];
@@ -1373,6 +1453,14 @@ class DbHelper {
               unitPrice < 0 ||
               (mode == 'loose' && (color is! String || size is! String))) {
             throw ArgumentError('Box bill item quantity or price is invalid.');
+          }
+          if (!boxLines.add((
+            boxInventoryId,
+            mode,
+            mode == 'loose' ? color : null,
+            mode == 'loose' ? size : null
+          ))) {
+            throw ArgumentError('Duplicate box variant: $color · $size.');
           }
           final sale = await _applyBoxSale(
             txn,
@@ -1463,10 +1551,14 @@ class DbHelper {
       final discountAmount =
           _roundCurrency(total * appliedDiscountPercent / 100);
       final payableTotal = _roundCurrency(total - discountAmount);
+      if (customerType == 'retail' && payableTotal <= 0) {
+        throw ArgumentError('A paid retail bill needs a positive total.');
+      }
       if (paidAmount > payableTotal) {
         throw ArgumentError('Paid amount cannot exceed the bill total.');
       }
-      final dueAmount = _roundCurrency(payableTotal - paidAmount);
+      final received = customerType == 'retail' ? payableTotal : paidAmount;
+      final dueAmount = _roundCurrency(payableTotal - received);
 
       final billId = await txn.insert('local_bills', {
         'remote_id': _uuid(),
@@ -1478,9 +1570,10 @@ class DbHelper {
         'subtotal': total,
         'discount_percent': appliedDiscountPercent,
         'discount_amount': discountAmount,
-        'paid_amount': paidAmount,
+        'paid_amount': received,
         'due_amount': dueAmount,
-        'payment_mode': paidAmount > 0 ? paymentMode : null,
+        'will_pay_on': dueDate,
+        'payment_mode': received > 0 ? paymentMode : null,
         'created_at': now,
         'updated_at': now,
         'is_dirty': 1,
@@ -1598,6 +1691,26 @@ class DbHelper {
         (sum, v) => sum + (v['sets_per_box'] as num).toInt() * quantity,
       );
     } else {
+      final variant = recipe
+          .where((entry) => entry['color'] == color && entry['size'] == size)
+          .firstOrNull;
+      final available =
+          sealed * ((variant?['sets_per_box'] as num?)?.toInt() ?? 0) +
+              openBoxes.fold<int>(
+                  0,
+                  (total, box) =>
+                      total +
+                      (box['contents'] as List)
+                          .where((entry) =>
+                              entry['color'] == color && entry['size'] == size)
+                          .fold<int>(
+                              0,
+                              (sum, entry) =>
+                                  sum + (entry['sets_left'] as num).toInt()));
+      if (quantity > available) {
+        throw StateError(
+            'Only $available sets of $color · $size are available.');
+      }
       for (var sold = 0; sold < quantity; sold++) {
         var index = openBoxes.indexWhere((box) {
           final contents = (box['contents'] as List)

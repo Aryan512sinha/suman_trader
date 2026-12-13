@@ -1,6 +1,8 @@
+import '../../design/st_tokens.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/st_widgets.dart';
 import '../../design/st_theme.dart';
 import '../../theme/app_colors.dart';
 import '../../services/admin_auth_service.dart';
@@ -92,10 +94,11 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         value: SystemUiOverlayStyle.light,
         child: Scaffold(
           backgroundColor: AppColors.cream,
-          appBar: AppBar(
-            backgroundColor: AppColors.darkGreen,
-            foregroundColor: Colors.white,
-            title: const Text('Forgot password'),
+          appBar: const STHeader(
+            eyebrow: 'Admin',
+            showBack: true,
+            showLogout: false,
+            title: 'Forgot password',
           ),
           body: SafeArea(
             child: SingleChildScrollView(
@@ -106,8 +109,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                   const Text(
                     'Enter your username and the recovery code you saved, then '
                     'choose a new password.',
-                    style: TextStyle(
-                        color: AppColors.textOnCream, fontSize: 13),
+                    style:
+                        TextStyle(color: AppColors.textOnCream, fontSize: 13),
                   ),
                   const SizedBox(height: 20),
                   AuthTextField(
@@ -137,8 +140,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                     obscureText: _obscureConfirm,
                     suffixIcon: AuthVisibilityToggle(
                       obscure: _obscureConfirm,
-                      onToggle: () => setState(
-                          () => _obscureConfirm = !_obscureConfirm),
+                      onToggle: () =>
+                          setState(() => _obscureConfirm = !_obscureConfirm),
                     ),
                   ),
                   if (_error != null) ...[
@@ -161,7 +164,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                     onPressed: _busy ? null : _submit,
                     style: FilledButton.styleFrom(
                       backgroundColor: AppColors.darkGreen,
-                      foregroundColor: Colors.white,
+                      foregroundColor: STTokens.surface,
                       minimumSize: const Size.fromHeight(52),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14),

@@ -8,9 +8,12 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../design/st_tokens.dart';
+import '../../design/st_widgets.dart';
 import '../../constants.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
+import '../../state/auth_session.dart';
 import '../../models/box_inventory.dart';
 import '../../services/bangle_embedding_service.dart';
 import '../../sync/sync_service.dart';
@@ -302,6 +305,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   void _showPickerSheet() {
     showModalBottomSheet(
       context: context,
+      sheetAnimationStyle: STTokens.sheetMotion(context),
       builder: (_) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -350,6 +354,14 @@ class _AddEditScreenState extends State<AddEditScreen> {
       }
     } else if (!_boxManaged && _setsValue + _boxesValue < 1) {
       _snack('Add at least one set or box.');
+      return;
+    }
+
+    final current = widget.bangle;
+    if (AuthSession.instance.role == AppRole.staff && current != null &&
+        !_boxManaged && !_configureLegacyBoxes &&
+        (_setsValue < current.sets || _boxesValue < current.boxes)) {
+      _snack('Ask an admin to reduce existing stock quantities.');
       return;
     }
 
@@ -466,8 +478,10 @@ class _AddEditScreenState extends State<AddEditScreen> {
       },
       child: Scaffold(
         resizeToAvoidBottomInset: false,
-        appBar: AppBar(
-          title: Text(widget.bangle == null ? 'Add Stock' : 'Edit Stock'),
+        appBar: STHeader(
+          eyebrow: 'Staff',
+          showBack: true,
+          title: widget.bangle == null ? 'Add stock' : 'Edit stock',
         ),
         body: Form(
           key: _formKey,
@@ -481,6 +495,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
                   physics: const ClampingScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                   children: [
+                    const STSectionLabel('Photo'),
+                    const SizedBox(height: 8),
                     _PhotoField(
                       path: _imagePath,
                       heroTag: _heroTag,
@@ -492,7 +508,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
                     const SizedBox(height: 20),
                     _section(
                       context: context,
-                      title: 'Details',
+                      title: 'Item details',
                       children: [
                         if (widget.bangle == null) ...[
                           Text('How is this stock packed?',
@@ -752,6 +768,13 @@ class _PhotoField extends StatelessWidget {
                     height: height,
                     width: double.infinity,
                     color: theme.colorScheme.surfaceContainerHighest,
+                    foregroundDecoration: processing
+                        ? BoxDecoration(
+                            color:
+                                STTokens.photoBackdrop.withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(20),
+                          )
+                        : null,
                     child: value == null
                         ? Column(
                             mainAxisAlignment: MainAxisAlignment.center,
@@ -772,12 +795,6 @@ class _PhotoField extends StatelessWidget {
                             height: height,
                             semanticLabel: 'Selected bangle photo',
                           ),
-                    foregroundDecoration: processing
-                        ? BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.35),
-                            borderRadius: BorderRadius.circular(20),
-                          )
-                        : null,
                   ),
                 ),
               ),
@@ -983,17 +1000,14 @@ Widget _section({
   required String title,
   required List<Widget> children,
 }) {
-  return Card(
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 16),
-          ...children,
-        ],
-      ),
+  return STCard(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(title, style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 16),
+        ...children,
+      ],
     ),
   );
 }

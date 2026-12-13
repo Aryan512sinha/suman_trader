@@ -1,6 +1,12 @@
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
 
+export '../services/bill_pdf_service.dart' show formatIndianMoney;
+
 import '../constants.dart';
+import '../screens/auth/login_screen.dart';
+import '../state/auth_session.dart';
+import '../widgets/st_logo.dart';
 import 'st_tokens.dart';
 
 enum STStatTone { neutral, warning }
@@ -19,70 +25,96 @@ enum STStatus {
   }
 }
 
-class STHeader extends StatelessWidget {
+class STHeader extends StatelessWidget implements PreferredSizeWidget {
   const STHeader({
     super.key,
     required this.eyebrow,
     required this.title,
     this.actions = const [],
+    this.showBack = false,
+    this.showLogout = true,
   });
 
   final String eyebrow;
   final String title;
   final List<STHeaderAction> actions;
+  final bool showBack;
+  final bool showLogout;
+
+  @override
+  Size get preferredSize => const Size.fromHeight(88);
 
   @override
   Widget build(BuildContext context) {
     final statusBarHeight = MediaQuery.of(context).padding.top;
-    return Container(
-      padding: EdgeInsets.fromLTRB(
-        STTokens.space24,
-        statusBarHeight + STTokens.space12,
-        STTokens.space24,
-        STTokens.space20,
-      ),
-      decoration: const BoxDecoration(
-        gradient: STTokens.headerGradient,
-        borderRadius: BorderRadius.vertical(
-          bottom: Radius.circular(STTokens.radiusXl),
-        ),
-        boxShadow: STTokens.soft,
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  eyebrow.toUpperCase(),
-                  style: const TextStyle(
-                    color: STTokens.accentOnDark,
-                    fontSize: STTokens.headerEyebrowSize,
-                    fontWeight: STTokens.mediumWeight,
-                    letterSpacing: STTokens.headerEyebrowLetterSpacing,
-                  ),
-                ),
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: STTokens.surface,
-                    fontFamily: STTokens.headingFont,
-                    fontSize: STTokens.headerTitleSize,
-                    fontWeight: STTokens.boldWeight,
-                  ),
-                ),
-              ],
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.dark,
+      child: Container(
+        color: STTokens.background,
+        padding: EdgeInsets.fromLTRB(
+            STTokens.space16,
+            statusBarHeight + STTokens.space8,
+            STTokens.space16,
+            STTokens.space12),
+        child: Row(
+          children: [
+            if (showBack) const BackButton(color: STTokens.primary),
+            Container(
+              width: 40,
+              height: 40,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: STTokens.surface,
+                border: Border.all(color: STTokens.accent),
+              ),
+              child: const StLogo(size: 32),
             ),
-          ),
-          for (final action in actions) ...[
             const SizedBox(width: STTokens.space8),
-            action,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(eyebrow.toUpperCase(),
+                      style: const TextStyle(
+                        color: STTokens.inkSoft,
+                        fontSize: STTokens.headerEyebrowSize,
+                        height: 1.1,
+                        letterSpacing: STTokens.headerEyebrowLetterSpacing,
+                      )),
+                  Text(title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: STTokens.ink,
+                        fontFamily: STTokens.headingFont,
+                        fontSize: STTokens.headerTitleSize,
+                        height: 1.1,
+                        fontWeight: STTokens.boldWeight,
+                      )),
+                ],
+              ),
+            ),
+            for (final action in actions) ...[
+              const SizedBox(width: STTokens.space4),
+              action,
+            ],
+            if (showLogout) ...[
+              const SizedBox(width: STTokens.space4),
+              STHeaderAction(
+                icon: Icons.logout,
+                tooltip: 'Logout',
+                onPressed: () {
+                  AuthSession.instance.logout();
+                  Navigator.of(context).pushAndRemoveUntil(
+                    MaterialPageRoute(builder: (_) => const LoginScreen()),
+                    (route) => false,
+                  );
+                },
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -111,15 +143,17 @@ class STHeaderAction extends StatelessWidget {
     return SizedBox.square(
       dimension: STTokens.headerActionSize,
       child: Material(
-        color: STTokens.actionSurface,
-        shape: const CircleBorder(),
-        child: control ??
-            IconButton(
-              onPressed: onPressed,
-              tooltip: tooltip,
-              padding: EdgeInsets.zero,
-              icon: Icon(icon, color: STTokens.surface),
-            ),
+        color: STTokens.surface,
+        shape: const CircleBorder(side: BorderSide(color: STTokens.line)),
+        child: IconTheme.merge(
+            data: const IconThemeData(color: STTokens.primary),
+            child: control ??
+                IconButton(
+                  onPressed: onPressed,
+                  tooltip: tooltip,
+                  padding: EdgeInsets.zero,
+                  icon: Icon(icon, color: STTokens.primary),
+                )),
       ),
     );
   }
@@ -132,19 +166,21 @@ class STCard extends StatelessWidget {
     this.onTap,
     this.padding = const EdgeInsets.all(STTokens.space16),
     this.radius = STTokens.radiusLg,
+    this.borderColor = STTokens.line,
   });
 
   final Widget child;
   final VoidCallback? onTap;
   final EdgeInsetsGeometry padding;
   final double radius;
+  final Color borderColor;
 
   @override
   Widget build(BuildContext context) {
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(radius),
-      side: const BorderSide(
-        color: STTokens.line,
+      side: BorderSide(
+        color: borderColor,
         width: STTokens.borderWidth,
       ),
     );
@@ -156,7 +192,7 @@ class STCard extends StatelessWidget {
           color: STTokens.surface,
           borderRadius: BorderRadius.circular(radius),
           border: Border.all(
-            color: STTokens.line,
+            color: borderColor,
             width: STTokens.borderWidth,
           ),
           boxShadow: STTokens.soft,
@@ -181,7 +217,7 @@ class STSectionLabel extends StatelessWidget {
     return Text(
       label.toUpperCase(),
       style: const TextStyle(
-        color: STTokens.accentText,
+        color: STTokens.inkSoft,
         fontSize: STTokens.sectionLabelSize,
         fontWeight: STTokens.mediumWeight,
         letterSpacing: STTokens.sectionLabelLetterSpacing,
@@ -236,7 +272,7 @@ class STStat extends StatelessWidget {
                   value,
                   style: const TextStyle(
                     color: STTokens.ink,
-                    fontFamily: STTokens.headingFont,
+                    fontFeatures: STTokens.numberFeatures,
                     fontSize: STTokens.statValueSize,
                     fontWeight: STTokens.boldWeight,
                   ),
@@ -257,6 +293,84 @@ class STStat extends StatelessWidget {
       ),
     );
   }
+}
+
+class STSummaryStrip extends StatelessWidget {
+  const STSummaryStrip(
+      {super.key,
+      required this.items,
+      required this.quantity,
+      required this.low});
+
+  final int items;
+  final int quantity;
+  final int low;
+
+  @override
+  Widget build(BuildContext context) => STCard(
+        padding: const EdgeInsets.all(STTokens.space12),
+        child: IntrinsicHeight(
+            child: Row(children: [
+          for (final (label, number) in [
+            ('Items', items),
+            ('Qty', quantity),
+            ('Low', low)
+          ]) ...[
+            if (label != 'Items') const VerticalDivider(width: 1),
+            Expanded(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text('$number',
+                  style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: STTokens.boldWeight,
+                      fontFeatures: STTokens.numberFeatures,
+                      color: label == 'Low' ? STTokens.warning : STTokens.ink)),
+              Text(label,
+                  style:
+                      const TextStyle(fontSize: 11.5, color: STTokens.inkSoft)),
+            ])),
+          ],
+        ])),
+      );
+}
+
+class STSelectField<T> extends StatelessWidget {
+  const STSelectField(
+      {super.key,
+      required this.value,
+      required this.items,
+      required this.onChanged,
+      this.hint});
+
+  final T? value;
+  final List<DropdownMenuItem<T>> items;
+  final ValueChanged<T?>? onChanged;
+  final String? hint;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        height: STTokens.filledButtonHeight,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+              color: STTokens.surface,
+              borderRadius: BorderRadius.circular(STTokens.radiusMd),
+              border: Border.all(color: STTokens.line)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: STTokens.space12),
+            child: DropdownButtonHideUnderline(
+                child: DropdownButton<T>(
+              value: value,
+              items: items,
+              onChanged: onChanged,
+              isExpanded: true,
+              hint: hint == null ? null : Text(hint!),
+              borderRadius: BorderRadius.circular(STTokens.radiusMd),
+              dropdownColor: STTokens.surface,
+              icon: const Icon(Icons.expand_more, color: STTokens.primary),
+            )),
+          ),
+        ),
+      );
 }
 
 class STSearchField extends StatelessWidget {
@@ -339,8 +453,10 @@ class STChip extends StatelessWidget {
               children: [
                 if (selected)
                   const Icon(Icons.check,
-                      size: STTokens.space16, color: STTokens.primary)
-                else if (dotColor != null)
+                      size: STTokens.space16, color: STTokens.primary),
+                if (selected && dotColor != null)
+                  const SizedBox(width: STTokens.space4),
+                if (dotColor != null)
                   Container(
                     width: STTokens.chipDotSize,
                     height: STTokens.chipDotSize,
@@ -425,39 +541,27 @@ class STQty extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isEmpty = value == 0;
-    final quantityText = stPlural(value, one, many);
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: STTokens.space4,
-        vertical: 2,
-      ),
-      decoration: BoxDecoration(
-        color: isEmpty ? STTokens.dangerTint : STTokens.primarySoft,
-        borderRadius: BorderRadius.circular(STTokens.radiusQty),
-      ),
-      child: RichText(
-        text: TextSpan(
-          style: TextStyle(
-            color: isEmpty ? STTokens.danger : STTokens.ink,
-            fontFamily: STTokens.bodyFont,
-            fontSize: STTokens.badgeTextSize,
-          ),
-          children: [
-            TextSpan(
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
               text: '$value ',
-              style: const TextStyle(fontWeight: STTokens.boldWeight),
-            ),
-            TextSpan(
-              text: quantityText,
               style: TextStyle(
-                color: isEmpty ? STTokens.danger : STTokens.inkSoft,
-                fontWeight: STTokens.regularWeight,
-              ),
-            ),
-          ],
-        ),
+                fontSize: 19,
+                fontWeight: STTokens.boldWeight,
+                fontFeatures: STTokens.numberFeatures,
+                color: value == 0 ? STTokens.danger : STTokens.ink,
+              )),
+          TextSpan(
+              text: stPlural(value, one, many),
+              style: const TextStyle(fontSize: 11.5, color: STTokens.inkSoft)),
+        ],
       ),
+      textHeightBehavior: const TextHeightBehavior(
+        applyHeightToFirstAscent: false,
+        applyHeightToLastDescent: false,
+      ),
+      style: const TextStyle(height: 1),
     );
   }
 }
@@ -473,8 +577,10 @@ class STStockCard extends StatelessWidget {
     this.dotColor,
     this.status,
     this.matchLabel,
+    this.detail,
     this.onTap,
     this.onSell,
+    this.showSell = true,
   });
 
   final Widget photo;
@@ -485,17 +591,18 @@ class STStockCard extends StatelessWidget {
   final Color? dotColor;
   final STStatus? status;
   final String? matchLabel;
+  final String? detail;
   final VoidCallback? onTap;
   final VoidCallback? onSell;
+  final bool showSell;
 
   @override
   Widget build(BuildContext context) {
     final stockStatus = status ?? STStatus.forTotal(sets + boxes);
     final badge = switch (stockStatus) {
-      STStatus.healthy => const STBadge(
-          label: 'In stock', tone: STBadgeTone.success, compact: true),
-      STStatus.lowStock =>
-        const STBadge(label: 'Low', tone: STBadgeTone.warning, compact: true),
+      STStatus.healthy => null,
+      STStatus.lowStock => const STBadge(
+          label: 'Low stock', tone: STBadgeTone.warning, compact: true),
       STStatus.outOfStock => const STBadge(
           label: 'Out of stock', tone: STBadgeTone.danger, compact: true),
     };
@@ -530,45 +637,32 @@ class STStockCard extends StatelessWidget {
               color: STTokens.inkSoft,
               fontSize: STTokens.stockSubtitleSize)),
     );
-    final stockLine = Row(
-      children: [
-        Expanded(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Row(
-              children: [
-                STQty(value: sets, one: 'set', many: 'sets'),
-                const SizedBox(width: STTokens.space4),
-                STQty(value: boxes, one: 'box', many: 'boxes'),
-              ],
-            ),
-          ),
+    final counts = FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(children: [
+        STQty(value: sets, one: 'set', many: 'sets'),
+        const SizedBox(width: STTokens.space16),
+        STQty(value: boxes, one: 'box', many: 'boxes'),
+      ]),
+    );
+    final sell = SizedBox(
+      width: 58,
+      height: STTokens.sellButtonHeight,
+      child: FilledButton(
+        onPressed: stockStatus == STStatus.outOfStock ? null : onSell,
+        style: FilledButton.styleFrom(
+          disabledBackgroundColor: STTokens.sand,
+          disabledForegroundColor: STTokens.inkFaint,
+          padding: const EdgeInsets.symmetric(horizontal: STTokens.space8),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
-        const SizedBox(width: STTokens.space4),
-        SizedBox(
-          width: 56,
-          height: STTokens.sellButtonHeight,
-          child: FilledButton.tonal(
-            onPressed: stockStatus == STStatus.outOfStock ? null : onSell,
-            style: FilledButton.styleFrom(
-              disabledBackgroundColor: STTokens.sand,
-              disabledForegroundColor: STTokens.inkFaint,
-              minimumSize: const Size(48, STTokens.sellButtonHeight),
-              padding: const EdgeInsets.symmetric(horizontal: STTokens.space8),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(STTokens.radiusSm),
-              ),
-            ),
-            child: const FittedBox(fit: BoxFit.scaleDown, child: Text('Sell')),
-          ),
-        ),
-      ],
+        child: const FittedBox(fit: BoxFit.scaleDown, child: Text('Sell')),
+      ),
     );
     return STCard(
       onTap: onTap,
-      padding: const EdgeInsets.all(STTokens.space8),
+      padding: const EdgeInsets.all(STTokens.space12),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final narrow = constraints.maxWidth < 210;
@@ -578,7 +672,7 @@ class STStockCard extends StatelessWidget {
               Row(
                 children: [
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(STTokens.radiusSm),
+                    borderRadius: BorderRadius.circular(STTokens.radiusMd),
                     child: SizedBox.square(
                         dimension: STTokens.stockPhotoSize, child: photo),
                   ),
@@ -587,7 +681,7 @@ class STStockCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (narrow)
+                        if (badge == null || narrow)
                           titleRow
                         else
                           Row(children: [
@@ -605,26 +699,43 @@ class STStockCard extends StatelessWidget {
                           Row(children: [
                             Expanded(child: subtitleLine),
                             const SizedBox(width: STTokens.space4),
-                            Text(matchLabel!,
-                                style: const TextStyle(
-                                    fontSize: STTokens.stockSubtitleSize)),
+                            Flexible(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerRight,
+                                child: Text(matchLabel!,
+                                    style: const TextStyle(
+                                        fontSize: STTokens.stockSubtitleSize)),
+                              ),
+                            ),
                           ])
                         else
                           subtitleLine,
-                        if (narrow)
-                          FittedBox(fit: BoxFit.scaleDown, child: badge)
-                        else
-                          stockLine,
+                        if (narrow && badge != null)
+                          FittedBox(fit: BoxFit.scaleDown, child: badge),
+                        if (detail case final detail?)
+                          Text(detail,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: STTokens.inkSoft,
+                                  fontSize: STTokens.stockSubtitleSize)),
+                        if (!narrow) counts,
                       ],
                     ),
                   ),
+                  if (!narrow && showSell) ...[
+                    const SizedBox(width: STTokens.space8),
+                    sell
+                  ],
                 ],
               ),
               if (narrow && matchLabel != null)
                 Text(matchLabel!,
                     style: const TextStyle(
                         height: 1, fontSize: STTokens.stockSubtitleSize)),
-              if (narrow) stockLine,
+              if (narrow)
+                Row(children: [Expanded(child: counts), if (showSell) sell]),
             ],
           );
         },
@@ -673,33 +784,24 @@ class STBottomNav extends StatelessWidget {
                 onTap: () => onTap(itemIndex),
                 child: Column(
                   children: [
-                    Container(
-                      height: STTokens.navIndicatorHeight,
-                      width: double.infinity,
-                      alignment: Alignment.center,
-                      child: itemIndex == index
-                          ? const FractionallySizedBox(
-                              widthFactor: STTokens.navIndicatorWidthFraction,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: STTokens.accent,
-                                  borderRadius: BorderRadius.vertical(
-                                    bottom: Radius.circular(STTokens.radiusSm),
-                                  ),
-                                ),
-                              ),
-                            )
-                          : null,
-                    ),
                     Expanded(
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
-                            items[itemIndex].icon,
-                            color: itemIndex == index
-                                ? STTokens.primary
-                                : STTokens.inkSoft,
+                          Container(
+                            width: 54,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              borderRadius:
+                                  BorderRadius.circular(STTokens.radiusPill),
+                              color: itemIndex == index
+                                  ? STTokens.primaryTint
+                                  : STTokens.transparent,
+                            ),
+                            child: Icon(items[itemIndex].icon,
+                                color: itemIndex == index
+                                    ? STTokens.primary
+                                    : STTokens.inkSoft),
                           ),
                           Text(
                             items[itemIndex].label,
@@ -806,10 +908,10 @@ class STSegmented extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: STTokens.bottomNavHeight - STTokens.space24,
+      height: 46,
       padding: const EdgeInsets.all(STTokens.space4),
       decoration: BoxDecoration(
-        color: STTokens.sand,
+        color: STTokens.tint,
         borderRadius: BorderRadius.circular(STTokens.radiusMd),
       ),
       child: Row(
@@ -832,7 +934,7 @@ class STSegmented extends StatelessWidget {
                         options[optionIndex],
                         style: TextStyle(
                           color: optionIndex == index
-                              ? STTokens.surface
+                              ? STTokens.onPrimary
                               : STTokens.inkSoft,
                           fontWeight: STTokens.mediumWeight,
                         ),
@@ -888,6 +990,8 @@ class STStepper extends StatelessWidget {
           style: const TextStyle(
             color: STTokens.ink,
             fontWeight: STTokens.boldWeight,
+            fontSize: 18,
+            fontFeatures: STTokens.numberFeatures,
           ),
         ),
       SizedBox(width: valueGap),
@@ -1007,11 +1111,13 @@ class STFormField extends StatelessWidget {
     required this.controller,
     required this.hint,
     this.onChanged,
+    this.readOnly = false,
   });
 
   final TextEditingController controller;
   final String hint;
   final ValueChanged<String>? onChanged;
+  final bool readOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -1019,12 +1125,13 @@ class STFormField extends StatelessWidget {
       height: STTokens.searchFieldHeight,
       child: TextField(
         controller: controller,
+        readOnly: readOnly,
         onChanged: onChanged,
         decoration: InputDecoration(
           hintText: hint,
           hintStyle: const TextStyle(color: STTokens.inkSoft),
           filled: true,
-          fillColor: STTokens.surface,
+          fillColor: readOnly ? STTokens.tint : STTokens.surface,
           contentPadding: EdgeInsets.zero,
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(STTokens.radiusPill),

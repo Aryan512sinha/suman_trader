@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/st_tokens.dart';
+import '../../design/st_widgets.dart';
 import '../../design/st_theme.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/st_logo.dart';
@@ -75,15 +77,6 @@ class _LoginScreenState extends State<LoginScreen> {
     _passwordController.dispose();
     _confirmController.dispose();
     super.dispose();
-  }
-
-  Future<void> _resolveAdmin() async {
-    final exists = await _auth.adminExists();
-    if (!mounted) return;
-    setState(() {
-      _adminExists = exists;
-      _checking = false;
-    });
   }
 
   void _switchRole(bool isAdmin) {
@@ -168,19 +161,6 @@ class _LoginScreenState extends State<LoginScreen> {
       setState(() => _formError = 'Supabase: $e');
       return;
     }
-
-    final outcome = await _auth.login(username: username, password: password);
-    if (!mounted) return;
-    switch (outcome) {
-      case LoginOutcome.success:
-        _goAdminHome();
-      case LoginOutcome.locked:
-        setState(() => _formError =
-            'Too many attempts. Try again in ${_auth.lockSecondsRemaining}s.');
-      case LoginOutcome.invalidCredentials:
-        setState(() => _formError =
-            'Incorrect username or password. ${_auth.remainingAttempts} attempts left.');
-    }
   }
 
   void _goAdminHome() {
@@ -225,7 +205,8 @@ class _LoginScreenState extends State<LoginScreen> {
         setState(() => _formError = 'This account is disabled. Ask the admin');
         return;
       }
-      AuthSession.instance.login(AppRole.staff);
+      AuthSession.instance.login(AppRole.staff,
+          userId: Supabase.instance.client.auth.currentUser?.id);
       Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (_) => const HomeScreen()));
     } catch (e) {
@@ -267,7 +248,7 @@ class _LoginScreenState extends State<LoginScreen> {
         style: SegmentedButton.styleFrom(
           shape: const StadiumBorder(),
           selectedBackgroundColor: AppColors.darkGreen,
-          selectedForegroundColor: Colors.white,
+          selectedForegroundColor: STTokens.surface,
           backgroundColor: AppColors.authToggleBg,
           foregroundColor: AppColors.darkGreen,
           side: const BorderSide(color: AppColors.beigeBorder),
@@ -369,7 +350,7 @@ class _LoginScreenState extends State<LoginScreen> {
           onPressed: _signingIn ? null : () => _runSignIn(_submitAdmin),
           style: FilledButton.styleFrom(
             backgroundColor: AppColors.darkGreen,
-            foregroundColor: Colors.white,
+            foregroundColor: STTokens.surface,
             minimumSize: const Size.fromHeight(52),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
@@ -388,10 +369,14 @@ class _LoginScreenState extends State<LoginScreen> {
     final topPadding = MediaQuery.paddingOf(context).top;
     return Container(
       width: double.infinity,
-      color: AppColors.darkGreen,
+      decoration: const BoxDecoration(
+        gradient: STTokens.headerGradient,
+        borderRadius:
+            BorderRadius.vertical(bottom: Radius.circular(STTokens.radiusXl)),
+      ),
       padding: EdgeInsets.only(
-        top: topPadding + 28,
-        bottom: 28,
+        top: topPadding + 20,
+        bottom: 20,
         left: 24,
         right: 24,
       ),
@@ -400,9 +385,9 @@ class _LoginScreenState extends State<LoginScreen> {
           const StLogo(size: 100, color: AppColors.gold),
           const SizedBox(height: 16),
           Text(
-            'Welcome back',
+            'Suman Traders',
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  color: Colors.white,
+                  color: STTokens.surface,
                   letterSpacing: 0.8,
                 ),
           ),
@@ -427,41 +412,49 @@ class _LoginScreenState extends State<LoginScreen> {
               Expanded(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _segmentToggle(),
-                      const SizedBox(height: 24),
-                      if (_isAdmin)
-                        _adminForm()
-                      else
-                        Column(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 440),
+                      child: STCard(
+                        child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            AuthTextField(
-                                label: 'Username',
-                                controller: _usernameController,
-                                errorText: _usernameError),
-                            const SizedBox(height: 16),
-                            AuthTextField(
-                                label: 'Password',
-                                controller: _passwordController,
-                                obscureText: _obscurePassword,
-                                errorText: _passwordError,
-                                suffixIcon: AuthVisibilityToggle(
-                                    obscure: _obscurePassword,
-                                    onToggle: () => setState(() =>
-                                        _obscurePassword = !_obscurePassword))),
-                            const SizedBox(height: 20),
-                            FilledButton(
-                                onPressed: _signingIn
-                                    ? null
-                                    : () => _runSignIn(_signInStaff),
-                                child: const Text('Sign in')),
-                            if (_formError != null) _formErrorWidget(),
+                            _segmentToggle(),
+                            const SizedBox(height: 24),
+                            if (_isAdmin)
+                              _adminForm()
+                            else
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  AuthTextField(
+                                      label: 'Username',
+                                      controller: _usernameController,
+                                      errorText: _usernameError),
+                                  const SizedBox(height: 16),
+                                  AuthTextField(
+                                      label: 'Password',
+                                      controller: _passwordController,
+                                      obscureText: _obscurePassword,
+                                      errorText: _passwordError,
+                                      suffixIcon: AuthVisibilityToggle(
+                                          obscure: _obscurePassword,
+                                          onToggle: () => setState(() =>
+                                              _obscurePassword =
+                                                  !_obscurePassword))),
+                                  const SizedBox(height: 20),
+                                  FilledButton(
+                                      onPressed: _signingIn
+                                          ? null
+                                          : () => _runSignIn(_signInStaff),
+                                      child: const Text('Sign in')),
+                                  if (_formError != null) _formErrorWidget(),
+                                ],
+                              ),
                           ],
                         ),
-                    ],
+                      ),
+                    ),
                   ),
                 ),
               ),

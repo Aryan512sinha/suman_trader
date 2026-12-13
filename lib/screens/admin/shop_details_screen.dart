@@ -1,5 +1,7 @@
+import '../../design/st_tokens.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/st_widgets.dart';
 import '../../db/billing_repository.dart';
 import '../../models/shop_profile.dart';
 import '../../theme/app_colors.dart';
@@ -118,10 +120,10 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.cream,
-      appBar: AppBar(
-        backgroundColor: AppColors.darkGreen,
-        foregroundColor: Colors.white,
-        title: const Text('Shop details'),
+      appBar: const STHeader(
+        eyebrow: 'Admin',
+        showBack: true,
+        title: 'Shop details',
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -140,7 +142,7 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
                     onPressed: _saving ? null : _save,
                     style: FilledButton.styleFrom(
                       backgroundColor: AppColors.darkGreen,
-                      foregroundColor: Colors.white,
+                      foregroundColor: STTokens.surface,
                       minimumSize: const Size.fromHeight(48),
                     ),
                     child: Text(_saving ? 'Saving…' : 'Save details'),

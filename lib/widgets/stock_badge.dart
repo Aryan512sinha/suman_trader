@@ -1,3 +1,4 @@
+import '../design/st_tokens.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../constants.dart';
@@ -12,13 +13,17 @@ class StockBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final out = quantity <= 0;
     final low = !out && quantity <= kLowStockThreshold;
-    final label = out ? 'Out of stock' : low ? 'Low (<=$kLowStockThreshold)' : 'In stock';
+    final label = out
+        ? 'Out of stock'
+        : low
+            ? 'Low (<=$kLowStockThreshold)'
+            : 'In stock';
     final background = out
         ? AppColors.outOfStock
         : low
             ? AppColors.lowStock
             : AppColors.inStock;
-    final foreground = low ? AppColors.ink : Colors.white;
+    final foreground = low ? AppColors.ink : STTokens.surface;
 
     return Semantics(
       label: 'Stock status: $label',

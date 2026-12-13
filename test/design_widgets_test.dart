@@ -6,6 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets('design widgets render with correct set plurals', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final search = TextEditingController();
+    addTearDown(search.dispose);
     await tester.pumpWidget(
       MaterialApp(
         theme: STTheme.light,
@@ -18,6 +22,24 @@ void main() {
                 value: '3',
                 label: 'Items',
               ),
+              const STSummaryStrip(items: 3, quantity: 8, low: 1),
+              const STSectionLabel('Filters'),
+              STSearchField(controller: search, hint: 'Search'),
+              const STSelectField<String>(
+                value: 'All',
+                items: [DropdownMenuItem(value: 'All', child: Text('All'))],
+                onChanged: null,
+              ),
+              const Align(child: STChip(label: 'Red', selected: true)),
+              const Align(
+                  child:
+                      STBadge(label: 'Low stock', tone: STBadgeTone.warning)),
+              const STDashedCard(child: Text('Find by photo')),
+              const STSegmented(
+                  options: ['Day', 'Month'], index: 0, onChanged: _ignoreTap),
+              STStepper(label: 'Sets', value: 1, onMinus: () {}, onPlus: () {}),
+              const STHeaderAction(
+                  icon: Icons.sync, tooltip: 'Sync', onPressed: null),
               STStockCard(
                 photo: const SizedBox.expand(),
                 title: 'Bangles',
@@ -80,10 +102,10 @@ void main() {
         ),
       ),
     ));
-    expect(find.text('In stock'), findsOneWidget);
+    expect(find.text('In stock'), findsNothing);
     expect(find.text('Match 0.90'), findsOneWidget);
     expect(find.text('Sell'), findsOneWidget);
-    expect(tester.getSize(find.byType(STStockCard)).height, lessThan(105));
+    expect(tester.getSize(find.byType(STStockCard)).height, lessThan(115));
     expect(tester.takeException(), isNull);
   });
 }

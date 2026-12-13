@@ -1,4 +1,5 @@
-import 'package:flutter/foundation.dart' show FlutterError, kDebugMode, kProfileMode;
+import 'package:flutter/foundation.dart'
+    show FlutterError, kDebugMode, kProfileMode;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -17,9 +18,13 @@ void main() {
       final hz = binding.platformDispatcher.views.first.display.refreshRate;
       if (hz <= 0 || frames.isEmpty) return;
       final budgetUs = 1000000 / hz;
-      final slow = frames.where((frame) => frame.buildDuration.inMicroseconds > budgetUs ||
-          frame.rasterDuration.inMicroseconds > budgetUs).length;
-      debugPrint('[perf] frames: $slow of ${frames.length} over ${(budgetUs / 1000).toStringAsFixed(1)} ms');
+      final slow = frames
+          .where((frame) =>
+              frame.buildDuration.inMicroseconds > budgetUs ||
+              frame.rasterDuration.inMicroseconds > budgetUs)
+          .length;
+      debugPrint(
+          '[perf] frames: $slow of ${frames.length} over ${(budgetUs / 1000).toStringAsFixed(1)} ms');
     });
   }
   FlutterError.onError = (details) {
@@ -69,7 +74,7 @@ Future<bool> _initializeCloud() async {
   final key = envKey.isNotEmpty ? envKey : supabaseAnonKey;
   if (url.isEmpty || key.isEmpty) return false;
   try {
-    await Supabase.initialize(url: url, anonKey: key);
+    await Supabase.initialize(url: url, publishableKey: key);
     return true;
   } catch (_) {
     return false;

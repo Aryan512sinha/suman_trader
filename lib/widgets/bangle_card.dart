@@ -13,6 +13,7 @@ class BangleCard extends StatelessWidget {
     required this.bangle,
     this.onTap,
     this.onSell,
+    this.showSell = true,
     this.detail,
     this.matchScore,
     this.heroTag,
@@ -21,6 +22,7 @@ class BangleCard extends StatelessWidget {
   final Bangle bangle;
   final VoidCallback? onTap;
   final VoidCallback? onSell;
+  final bool showSell;
   final String? detail;
   final double? matchScore;
   final Object? heroTag;
@@ -57,11 +59,7 @@ class BangleCard extends StatelessWidget {
         onLongPress: zoom,
       ),
       title: bangle.color,
-      subtitle: [
-        bangle.type,
-        bangle.size,
-        if (matchScore == null && detail != null) detail,
-      ].join(' · '),
+      subtitle: '${bangle.type} · ${bangle.size}',
       matchLabel:
           matchScore == null ? null : 'Match ${matchScore!.toStringAsFixed(2)}',
       sets: bangle.sets,
@@ -69,6 +67,8 @@ class BangleCard extends StatelessWidget {
       dotColor: swatchFor(bangle.color),
       onTap: onTap,
       onSell: onSell,
+      showSell: showSell,
+      detail: detail,
     );
   }
 }
