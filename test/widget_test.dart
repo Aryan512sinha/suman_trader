@@ -703,9 +703,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(STStockCard, 'Gold'), findsNothing);
     expect(find.widgetWithText(STStockCard, 'Blue'), findsOneWidget);
-    await tester.tap(find.byTooltip('Switch to grid'));
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(STStockCard, 'Blue'), findsOneWidget);
+    expect(find.byTooltip('Switch to grid'), findsNothing);
+    expect(find.byTooltip('Switch to list'), findsNothing);
+    expect(find.byType(SliverGrid), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.tap(find.byTooltip('Find by photo'));
     await tester.pumpAndSettle();
@@ -724,6 +724,8 @@ void main() {
       DropdownButtonFormField<String>,
       kBangleTypes.first,
     );
+    expect(find.text('Loose sets'), findsNothing);
+    expect(find.text('Add another colour / size'), findsOneWidget);
     await tester.ensureVisible(stockType);
     await tester.tap(stockType);
     await tester.pumpAndSettle();

@@ -65,9 +65,6 @@ class _AddEditScreenState extends State<AddEditScreen> {
   bool _processingPhoto = false;
   bool _popCommitted = false;
 
-  /// New item only: true = "Box of sets", false = "Loose sets".
-  bool _packedInBoxes = true;
-
   /// Old box stock that has no contents recorded yet.
   bool _configureLegacyBoxes = false;
 
@@ -76,15 +73,14 @@ class _AddEditScreenState extends State<AddEditScreen> {
 
   bool get _boxManaged => _inventory != null && _inventory!.configured;
 
-  bool get _showBoxEditor =>
-      (widget.bangle == null && _packedInBoxes) || _configureLegacyBoxes;
+  bool get _showBoxEditor => widget.bangle == null || _configureLegacyBoxes;
 
   int get _setsValue => int.tryParse(_setsText.value) ?? 0;
   int get _boxesValue => int.tryParse(_boxesText.value) ?? 0;
 
   String get _signature =>
       '${_imagePath.value ?? ''}|${_desc.text}|${_setsText.value}|${_boxesText.value}|'
-      '${_type.value}|${_color.value}|${_size.value}|$_packedInBoxes|${_box.signature}';
+      '${_type.value}|${_color.value}|${_size.value}|${_box.signature}';
 
   bool get _dirty => !_saving && _signature != _initialSignature;
 
@@ -358,8 +354,10 @@ class _AddEditScreenState extends State<AddEditScreen> {
     }
 
     final current = widget.bangle;
-    if (AuthSession.instance.role == AppRole.staff && current != null &&
-        !_boxManaged && !_configureLegacyBoxes &&
+    if (AuthSession.instance.role == AppRole.staff &&
+        current != null &&
+        !_boxManaged &&
+        !_configureLegacyBoxes &&
         (_setsValue < current.sets || _boxesValue < current.boxes)) {
       _snack('Ask an admin to reduce existing stock quantities.');
       return;
@@ -510,29 +508,6 @@ class _AddEditScreenState extends State<AddEditScreen> {
                       context: context,
                       title: 'Item details',
                       children: [
-                        if (widget.bangle == null) ...[
-                          Text('How is this stock packed?',
-                              style: theme.textTheme.bodySmall),
-                          const SizedBox(height: 8),
-                          SegmentedButton<bool>(
-                            segments: const [
-                              ButtonSegment(
-                                value: true,
-                                icon: Icon(Icons.inventory_2_outlined),
-                                label: Text('Box of sets'),
-                              ),
-                              ButtonSegment(
-                                value: false,
-                                icon: Icon(Icons.view_agenda_outlined),
-                                label: Text('Loose sets'),
-                              ),
-                            ],
-                            selected: {_packedInBoxes},
-                            onSelectionChanged: (v) =>
-                                setState(() => _packedInBoxes = v.first),
-                          ),
-                          const SizedBox(height: 20),
-                        ],
                         Text('Bangle type', style: theme.textTheme.bodySmall),
                         const SizedBox(height: 8),
                         DropdownButtonFormField<String>(
@@ -587,7 +562,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
                               padding: const EdgeInsets.only(bottom: 12),
                               child: Text(
                                 'This item already has ${widget.bangle!.boxes} boxes. '
-                                'Tell us what is inside one box so loose sets can be sold.',
+                                'Tell us what is inside one box.',
                                 style: theme.textTheme.bodySmall,
                               ),
                             ),
@@ -599,14 +574,6 @@ class _AddEditScreenState extends State<AddEditScreen> {
                           ),
                         ] else if (_boxManaged)
                           _boxSummary(theme)
-                        else if (widget.bangle == null)
-                          _QuantityField(
-                            label: 'Number of loose sets',
-                            controller: _setsController,
-                            value: _setsText,
-                            onStep: (delta) => _changeCount(
-                                _setsController, _setsValue, delta),
-                          )
                         else ...[
                           _QuantityField(
                             label: 'Sets',

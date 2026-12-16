@@ -37,7 +37,6 @@ class _HomeScreenState extends State<HomeScreen>
   String _sizeFilter = 'All';
   String _typeFilter = kAllTypes;
   List<StockPhotoMatch>? _photoMatches;
-  bool _isGrid = false;
   bool _loading = true;
   late final _stockFade = AnimationController(
     vsync: this,
@@ -330,30 +329,6 @@ class _HomeScreenState extends State<HomeScreen>
                     message: 'Try another search or clear the filters.',
                   ),
                 )
-              else if (_isGrid)
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(
-                    STTokens.space16,
-                    STTokens.space12,
-                    STTokens.space16,
-                    STTokens.space32 * 3,
-                  ),
-                  sliver: SliverFadeTransition(
-                      opacity: stockOpacity,
-                      sliver: SliverGrid.builder(
-                        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: STTokens.stockGridMaxWidth,
-                          crossAxisSpacing: STTokens.space12,
-                          mainAxisSpacing: STTokens.space8,
-                          mainAxisExtent: 130 +
-                              MediaQuery.textScalerOf(context)
-                                  .scale(_photoMatches == null ? 28 : 44),
-                        ),
-                        itemCount: _visible.length,
-                        itemBuilder: (context, index) =>
-                            _tile(_visible[index], scores[_visible[index].id]),
-                      )),
-                )
               else
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(
@@ -397,22 +372,12 @@ class _HomeScreenState extends State<HomeScreen>
             child: STSectionLabel('Colour'),
           ),
           const SizedBox(height: STTokens.space8),
-          Row(children: [
-            Expanded(
-                child: _chipRow(_colorOptions, _colorFilter, showDots: true,
-                    onChanged: (v) {
-              setState(() {
-                _colorFilter = v;
-                _applyFilters();
-              });
-            })),
-            IconButton(
-              icon: Icon(
-                  _isGrid ? Icons.view_list_outlined : Icons.grid_view_rounded),
-              tooltip: _isGrid ? 'Switch to list' : 'Switch to grid',
-              onPressed: () => setState(() => _isGrid = !_isGrid),
-            ),
-          ]),
+          _chipRow(_colorOptions, _colorFilter, showDots: true, onChanged: (v) {
+            setState(() {
+              _colorFilter = v;
+              _applyFilters();
+            });
+          }),
           const SizedBox(height: STTokens.filterRowsGap),
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: STTokens.space16),

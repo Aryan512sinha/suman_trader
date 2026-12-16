@@ -69,7 +69,6 @@ abstract final class STTokens {
   static const double summaryStatGap = 10;
   static const double searchToFiltersGap = 14;
   static const double filterRowsGap = 6;
-  static const double stockGridMaxWidth = 230;
 
   static const double space4 = 4;
   static const double space8 = 8;
