@@ -220,6 +220,8 @@ class BillingRepository {
     return rows.map(_withBalance).toList();
   }
 
+  Future<void> deleteBill(int billId) => DbHelper.instance.deleteBill(billId);
+
   String? _optionalText(String? value) {
     final trimmed = value?.trim();
     return trimmed == null || trimmed.isEmpty ? null : trimmed;

@@ -1,6 +1,7 @@
 import '../../services/billing_calculations.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/st_tokens.dart';
 import '../../design/st_widgets.dart';
 import '../../db/billing_repository.dart';
 import '../../theme/app_colors.dart';
@@ -37,6 +38,52 @@ class _BillHistoryScreenState extends State<BillHistoryScreen> {
   double _number(Object? value) {
     if (value is num) return value.toDouble();
     return double.tryParse('$value') ?? 0;
+  }
+
+  Future<void> _confirmDelete(int billId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete bill?'),
+        content: const Text(
+          'This removes the bill and its income, and restores the sold stock. '
+          'This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: STTokens.danger,
+              foregroundColor: STTokens.surface,
+            ),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    try {
+      await _repository.deleteBill(billId);
+      if (!mounted) return;
+      setState(() {
+        _bills = _repository.getRecentBills(wholesalerId: widget.wholesalerId);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Bill deleted; stock restored and income updated.'),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete bill: $error')),
+      );
+    }
   }
 
   @override
@@ -101,7 +148,18 @@ class _BillHistoryScreenState extends State<BillHistoryScreen> {
                       ],
                     ),
                   ),
-                  trailing: const Icon(Icons.chevron_right),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Delete bill',
+                        icon: const Icon(Icons.delete_outline),
+                        color: STTokens.danger,
+                        onPressed: () => _confirmDelete(id),
+                      ),
+                      const Icon(Icons.chevron_right),
+                    ],
+                  ),
                   onTap: () {
                     Navigator.of(context).push(
                       MaterialPageRoute(

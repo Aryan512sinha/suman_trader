@@ -715,7 +715,7 @@ class STStockCard extends StatelessWidget {
                           FittedBox(fit: BoxFit.scaleDown, child: badge),
                         if (detail case final detail?)
                           Text(detail,
-                              maxLines: 1,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                   color: STTokens.inkSoft,

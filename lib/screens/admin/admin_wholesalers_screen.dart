@@ -500,15 +500,16 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
                 const SizedBox(width: STTokens.space8),
                 PopupMenuButton<_WholesalerAction>(
                   tooltip: 'Wholesaler actions',
-                  onSelected: (action) {
+                  onSelected: (action) async {
                     switch (action) {
                       case _WholesalerAction.edit:
                         _openAddEdit(wholesaler);
                       case _WholesalerAction.bills:
-                        Navigator.of(context).push(MaterialPageRoute(
+                        await Navigator.of(context).push(MaterialPageRoute(
                           builder: (_) => BillHistoryScreen(
                               wholesalerId: wholesaler['id'] as int),
                         ));
+                        await _load();
                       case _WholesalerAction.history:
                         _showPaymentHistory(wholesaler);
                       case _WholesalerAction.delete:

@@ -259,7 +259,7 @@ class _HomeScreenState extends State<HomeScreen>
                   child: StockFilterBar(
                     staffSearch: STSearchField(
                       controller: _searchController,
-                      hint: 'Search colour, size or note',
+                      hint: 'Search description, code, colour or size',
                       onChanged: _onSearchChanged,
                     ),
                     stockSnapshot: _stock.items.value,
@@ -447,6 +447,10 @@ class _HomeScreenState extends State<HomeScreen>
         heroTag: 'bangle-image-${b.id ?? 'new'}',
         onTap: () => _openForm(b),
         showSell: false,
+        detail: [
+          if (b.id != null) 'Code #${b.id}',
+          if (b.description.trim().isNotEmpty) b.description.trim(),
+        ].join(' · '),
       ),
     );
   }

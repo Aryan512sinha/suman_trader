@@ -548,6 +548,7 @@ void main() {
     await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 120)));
     await tester.pump();
+    expect(find.byType(STSearchField), findsOneWidget);
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
@@ -590,6 +591,7 @@ void main() {
     });
     await flushData();
     expect(find.byType(STSummaryStrip), findsOneWidget);
+    expect(find.byType(STSearchField), findsOneWidget);
     expect(find.text('Sell'), findsNothing);
     addTearDown(tester.view.resetViewInsets);
     await tester.runAsync(() async {
@@ -657,6 +659,8 @@ void main() {
         .entries
         .map((entry) => entry.value.copyWith(id: entry.key + 1))
         .toList();
+    expect(filterBangles(items, search: '3'), [items[2]]);
+    expect(filterBangles(items, search: 'Blue set'), [items[1]]);
     expect(filterBangles(items, type: kAllTypes), items);
     expect(filterBangles(items, type: 'Churi'), items.take(2));
     expect(

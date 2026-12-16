@@ -650,9 +650,13 @@ class _AdminBillScreenState extends State<AdminBillScreen>
               STHeaderAction(
                 icon: Icons.history,
                 tooltip: 'Bill history',
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const BillHistoryScreen()),
-                ),
+                onPressed: () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(
+                        builder: (_) => const BillHistoryScreen()),
+                  );
+                  if (mounted) await _reloadBilling();
+                },
               ),
               STHeaderAction.control(
                 control: SyncButton(

@@ -3,7 +3,7 @@ import '../models/bangle.dart';
 
 typedef StockPhotoMatch = ({Bangle bangle, double score});
 
-/// Search covers the fields a shopkeeper actually types: note, colour, size and unit.
+/// Search covers stock descriptions, numeric codes, colour, size and unit.
 List<Bangle> filterBangles(
   List<Bangle> items, {
   String search = '',
@@ -21,7 +21,9 @@ List<Bangle> filterBangles(
         b.description.toLowerCase().contains(term) ||
         b.color.toLowerCase().contains(term) ||
         b.size.toLowerCase().contains(term) ||
-        b.unit.toLowerCase().contains(term);
+        b.unit.toLowerCase().contains(term) ||
+        b.type.toLowerCase().contains(term) ||
+        (b.id?.toString().contains(term) ?? false);
     return matchesType && matchesColor && matchesSize && matchesSearch;
   }).toList();
   if (rankedMatches != null) {

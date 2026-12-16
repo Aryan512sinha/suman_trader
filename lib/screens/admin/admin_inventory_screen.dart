@@ -25,7 +25,9 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
     with SyncAndReloadMixin<AdminInventoryScreen> {
   List<Bangle> _items = [];
   Map<String, String> _staffNames = {};
+  final TextEditingController _searchController = TextEditingController();
   String _selectedType = kAllTypes;
+  String _search = '';
   String? _loadError;
   List<StockPhotoMatch>? _photoMatches;
   bool _loading = true;
@@ -35,6 +37,12 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
     super.initState();
     _loadInventory();
     _refreshStaffNames();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _refreshStaffNames() async {
@@ -103,7 +111,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
     };
     final textTheme = Theme.of(context).textTheme;
     final matchingItems = filterBangles(_items,
-        type: _selectedType, rankedMatches: _photoMatches);
+        type: _selectedType, search: _search, rankedMatches: _photoMatches);
     return Scaffold(
       backgroundColor: AppColors.cream,
       appBar: STHeader(
@@ -144,8 +152,15 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
                   padding: const EdgeInsets.only(bottom: 8),
                   child: StockFilterBar(
                     inventoryLayout: true,
+                    staffSearch: STSearchField(
+                      controller: _searchController,
+                      hint: 'Search description, code, colour or size',
+                      onChanged: (value) =>
+                          setState(() => _search = value.trim()),
+                    ),
                     stockSnapshot: _items,
                     type: _selectedType,
+                    search: _search,
                     onTypeChanged: (type) =>
                         setState(() => _selectedType = type),
                     matching: _photoMatches != null,
@@ -175,8 +190,10 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
                 onSell: () => _startBill(item),
                 matchScore: scores[item.id],
                 detail: [
+                  if (item.id != null) 'Code #${item.id}',
+                  if (item.description.trim().isNotEmpty)
+                    item.description.trim(),
                   'Added by ${_staffNames[item.addedBy] ?? 'Unknown staff'}',
-                  if (item.description.isNotEmpty) item.description,
                 ].join(' · '),
               ),
             );
@@ -213,7 +230,9 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
       child: Padding(
         padding: const EdgeInsets.all(18),
         child: Text(
-          'No ${_selectedType.toLowerCase()} stock has been added yet.',
+          _search.isEmpty
+              ? 'No ${_selectedType.toLowerCase()} stock has been added yet.'
+              : 'No stock matched "$_search".',
           textAlign: TextAlign.center,
           style: textTheme.bodySmall,
         ),

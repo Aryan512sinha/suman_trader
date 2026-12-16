@@ -30,7 +30,7 @@ class DbHelper {
   Future<Database> _openDatabase() async {
     return openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 20,
+      version: 21,
       onOpen: (d) async {
         await d.execute(
           'CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, delta_sets INTEGER NOT NULL DEFAULT 0, delta_boxes INTEGER NOT NULL DEFAULT 0, created_at INTEGER, attempts INTEGER DEFAULT 0)',
@@ -216,6 +216,20 @@ class DbHelper {
         if (oldVersion < 18) await _upgradeBillingSync(d);
         if (oldVersion < 19) await _ensureOpeningDue(d);
         if (oldVersion < 20) await _upgradeLedgerQueries(d);
+        if (oldVersion < 21) {
+          await _createBoxSaleOutbox(d);
+          await _addColumnIfMissing(d, 'box_sale_outbox', 'bill_id', 'INTEGER');
+          await _addColumnIfMissing(
+              d, 'local_bill_items', 'box_inventory_id', 'TEXT');
+          await _addColumnIfMissing(
+              d, 'local_bill_items', 'box_sale_mode', 'TEXT');
+          await _addColumnIfMissing(
+              d, 'local_bill_items', 'box_sale_color', 'TEXT');
+          await _addColumnIfMissing(
+              d, 'local_bill_items', 'box_sale_size', 'TEXT');
+          await _addColumnIfMissing(
+              d, 'local_bill_items', 'box_sale_quantity', 'INTEGER');
+        }
       },
     );
   }
@@ -299,6 +313,11 @@ class DbHelper {
         quantity INTEGER NOT NULL,
         unit_price REAL NOT NULL,
         line_total REAL NOT NULL,
+        box_inventory_id TEXT,
+        box_sale_mode TEXT,
+        box_sale_color TEXT,
+        box_sale_size TEXT,
+        box_sale_quantity INTEGER,
         created_at INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER,
         is_dirty INTEGER DEFAULT 1,
@@ -732,6 +751,7 @@ class DbHelper {
       size TEXT,
       quantity INTEGER NOT NULL,
       created_at INTEGER NOT NULL,
+      bill_id INTEGER,
       attempts INTEGER NOT NULL DEFAULT 0
     )''');
 
@@ -1462,6 +1482,7 @@ class DbHelper {
           ))) {
             throw ArgumentError('Duplicate box variant: $color · $size.');
           }
+          final operationId = _uuid();
           final sale = await _applyBoxSale(
             txn,
             bangleId: bangleId,
@@ -1470,6 +1491,7 @@ class DbHelper {
             size: size as String?,
             quantity: quantity,
             expectedGroupId: boxInventoryId,
+            operationId: operationId,
           );
           final lineTotal = quantity * unitPrice.toDouble();
           total += lineTotal;
@@ -1482,6 +1504,12 @@ class DbHelper {
             'description': sale['description'],
             'color': mode == 'loose' ? color : 'Assorted',
             'size': mode == 'loose' ? size : 'Assorted',
+            'box_inventory_id': boxInventoryId,
+            'box_sale_mode': mode,
+            'box_sale_color': mode == 'loose' ? color : null,
+            'box_sale_size': mode == 'loose' ? size : null,
+            'box_sale_quantity': quantity,
+            'box_operation_id': operationId,
           });
           continue;
         }
@@ -1596,10 +1624,23 @@ class DbHelper {
           'quantity': (item['sets'] as int) + (item['boxes'] as int),
           'unit_price': item['unit_price'],
           'line_total': item['line_total'],
+          'box_inventory_id': item['box_inventory_id'],
+          'box_sale_mode': item['box_sale_mode'],
+          'box_sale_color': item['box_sale_color'],
+          'box_sale_size': item['box_sale_size'],
+          'box_sale_quantity': item['box_sale_quantity'],
           'created_at': now,
           'updated_at': now,
           'is_dirty': 1,
         });
+        if (item['box_operation_id'] case final String operationId) {
+          await txn.update(
+            'box_sale_outbox',
+            {'bill_id': billId},
+            where: 'operation_id = ?',
+            whereArgs: [operationId],
+          );
+        }
       }
       for (final entry in soldByBangle.entries) {
         final bangleId = entry.key;
@@ -1652,6 +1693,254 @@ class DbHelper {
     return 'Box';
   }
 
+  Future<void> deleteBill(int billId) async {
+    final d = await db;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await d.transaction((txn) async {
+      final bills = await txn.query(
+        'local_bills',
+        columns: ['id'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [billId],
+        limit: 1,
+      );
+      if (bills.isEmpty) throw StateError('Bill no longer exists.');
+
+      final items = await txn.query(
+        'local_bill_items',
+        where: 'bill_id = ? AND deleted_at IS NULL',
+        whereArgs: [billId],
+        orderBy: 'id',
+      );
+      final regularStock = <int, Map<String, int>>{};
+      for (final item in items) {
+        final boxInventoryId = item['box_inventory_id'];
+        final mode = item['box_sale_mode'];
+        if (boxInventoryId != null || mode != null) {
+          if (boxInventoryId is! String ||
+              (mode != 'loose' && mode != 'box') ||
+              item['box_sale_quantity'] is! int) {
+            throw StateError('Bill item has invalid box-sale details.');
+          }
+          await _restoreBoxSale(txn, item, now);
+          continue;
+        }
+
+        final bangleId = item['bangle_id'];
+        if (bangleId is! int) {
+          throw StateError('Bill item has no stock item to restore.');
+        }
+        final stock =
+            regularStock.putIfAbsent(bangleId, () => {'sets': 0, 'boxes': 0});
+        stock['sets'] = stock['sets']! + (item['sets'] as int);
+        stock['boxes'] = stock['boxes']! + (item['boxes'] as int);
+      }
+
+      for (final entry in regularStock.entries) {
+        final rows = await txn.query(
+          'bangles',
+          columns: ['sets', 'boxes', 'remote_id'],
+          where: 'id = ?',
+          whereArgs: [entry.key],
+          limit: 1,
+        );
+        if (rows.isEmpty) {
+          throw StateError(
+              'Cannot restore stock for a missing inventory item.');
+        }
+        final row = rows.single;
+        final sets = (row['sets'] as int) + entry.value['sets']!;
+        final boxes = (row['boxes'] as int) + entry.value['boxes']!;
+        await txn.update(
+          'bangles',
+          {
+            'sets': sets,
+            'boxes': boxes,
+            'quantity': sets + boxes,
+            'unit': _unitLabel(sets, boxes),
+            'updated_at': now,
+            'is_dirty': 1,
+          },
+          where: 'id = ?',
+          whereArgs: [entry.key],
+        );
+        final remoteId = row['remote_id'] as String?;
+        if (remoteId != null && remoteId.isNotEmpty) {
+          await _enqueueStockDelta(
+            txn,
+            remoteId: remoteId,
+            setsDelta: entry.value['sets']!,
+            boxesDelta: entry.value['boxes']!,
+            createdAt: now,
+          );
+        }
+      }
+
+      await txn.delete(
+        'box_sale_outbox',
+        where: 'bill_id = ?',
+        whereArgs: [billId],
+      );
+      await txn.update(
+        'local_bills',
+        {
+          'deleted_at': now,
+          'updated_at': now,
+          'is_deleted': 1,
+          'is_dirty': 1,
+        },
+        where: 'id = ?',
+        whereArgs: [billId],
+      );
+      await txn.update(
+        'local_bill_items',
+        {
+          'deleted_at': now,
+          'updated_at': now,
+          'is_deleted': 1,
+          'is_dirty': 1,
+        },
+        where: 'bill_id = ? AND deleted_at IS NULL',
+        whereArgs: [billId],
+      );
+      await txn.update(
+        'payments',
+        {
+          'deleted_at': now,
+          'updated_at': now,
+          'is_deleted': 1,
+          'is_dirty': 1,
+        },
+        where: 'bill_id = ? AND deleted_at IS NULL',
+        whereArgs: [billId],
+      );
+    });
+  }
+
+  Future<void> _restoreBoxSale(
+    Transaction txn,
+    Map<String, Object?> item,
+    int now,
+  ) async {
+    final bangleId = item['bangle_id'];
+    final boxInventoryId = item['box_inventory_id'] as String;
+    final mode = item['box_sale_mode'] as String;
+    final quantity = item['box_sale_quantity'] as int;
+    if (bangleId is! int || quantity < 1) {
+      throw StateError('Bill item has invalid box-sale details.');
+    }
+
+    final groups = await txn.query(
+      'box_inventory',
+      where: 'id = ? AND bangle_id = ?',
+      whereArgs: [boxInventoryId, bangleId],
+      limit: 1,
+    );
+    final bangles = await txn.query(
+      'bangles',
+      columns: ['sets', 'remote_id'],
+      where: 'id = ?',
+      whereArgs: [bangleId],
+      limit: 1,
+    );
+    if (groups.isEmpty || bangles.isEmpty) {
+      throw StateError('Cannot restore a missing box inventory item.');
+    }
+    final group = groups.single;
+    final recipe = (jsonDecode(group['recipe_json'] as String) as List)
+        .map((raw) => Map<String, dynamic>.from(raw as Map))
+        .toList();
+    var sealed = group['sealed_boxes'] as int;
+    final openBoxes = (jsonDecode(group['open_boxes_json'] as String) as List)
+        .map((raw) => Map<String, dynamic>.from(raw as Map))
+        .toList();
+    var setsDelta = 0;
+
+    if (mode == 'box') {
+      final setsPerBox = recipe.fold<int>(
+        0,
+        (sum, variant) => sum + (variant['sets_per_box'] as num).toInt(),
+      );
+      if (setsPerBox < 1) {
+        throw StateError('Cannot restore a box with an empty recipe.');
+      }
+      sealed += quantity;
+      setsDelta = setsPerBox * quantity;
+    } else {
+      final color = item['box_sale_color'];
+      final size = item['box_sale_size'];
+      final variant = recipe
+          .where((entry) => entry['color'] == color && entry['size'] == size)
+          .firstOrNull;
+      if (color is! String || size is! String || variant == null) {
+        throw StateError('Cannot restore a missing box variant.');
+      }
+      final capacity = (variant['sets_per_box'] as num).toInt();
+      for (var restored = 0; restored < quantity; restored++) {
+        var boxIndex = openBoxes.indexWhere((box) {
+          final contents = (box['contents'] as List)
+              .map((raw) => Map<String, dynamic>.from(raw as Map));
+          return contents.any((entry) =>
+              entry['color'] == color &&
+              entry['size'] == size &&
+              (entry['sets_left'] as num).toInt() < capacity);
+        });
+        if (boxIndex < 0) {
+          if (sealed > 0) sealed--;
+          openBoxes.add({
+            'id': _uuid(),
+            'contents': [
+              for (final entry in recipe)
+                {
+                  'color': entry['color'],
+                  'size': entry['size'],
+                  'sets_left': 0,
+                },
+            ],
+          });
+          boxIndex = openBoxes.length - 1;
+        }
+        final contents = (openBoxes[boxIndex]['contents'] as List)
+            .map((raw) => Map<String, dynamic>.from(raw as Map))
+            .toList();
+        final variantIndex = contents.indexWhere(
+            (entry) => entry['color'] == color && entry['size'] == size);
+        if (variantIndex < 0) {
+          throw StateError('Cannot restore a missing box variant.');
+        }
+        contents[variantIndex]['sets_left'] =
+            (contents[variantIndex]['sets_left'] as num).toInt() + 1;
+        openBoxes[boxIndex]['contents'] = contents;
+        setsDelta++;
+      }
+    }
+
+    final sets = (bangles.single['sets'] as int) + setsDelta;
+    await txn.update(
+      'box_inventory',
+      {
+        'sealed_boxes': sealed,
+        'open_boxes_json': jsonEncode(openBoxes),
+        'updated_at': now,
+        'is_dirty': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [boxInventoryId],
+    );
+    await txn.update(
+      'bangles',
+      {
+        'sets': sets,
+        'boxes': sealed,
+        'quantity': sets + sealed,
+        'updated_at': now,
+        'is_dirty': 1,
+      },
+      where: 'id = ?',
+      whereArgs: [bangleId],
+    );
+  }
+
   Future<Map<String, Object?>> _applyBoxSale(
     Transaction txn, {
     required int bangleId,
@@ -1660,6 +1949,7 @@ class DbHelper {
     required String? size,
     required int quantity,
     required String expectedGroupId,
+    required String operationId,
   }) async {
     final rows = await txn.query(
       'box_inventory',
@@ -1795,7 +2085,7 @@ class DbHelper {
         groupRemoteId != null &&
         groupRemoteId.isNotEmpty) {
       await txn.insert('box_sale_outbox', {
-        'operation_id': _uuid(),
+        'operation_id': operationId,
         'box_inventory_id': group['id'],
         'mode': mode,
         'color': color,

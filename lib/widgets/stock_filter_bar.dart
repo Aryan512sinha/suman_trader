@@ -179,6 +179,10 @@ class _StockFilterBarState extends State<StockFilterBar>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (widget.inventoryLayout) ...[
+          if (widget.staffSearch case final search?) ...[
+            search,
+            const SizedBox(height: STTokens.space12),
+          ],
           const STSectionLabel('Bangle type'),
           const SizedBox(height: STTokens.space8),
           typePicker,
