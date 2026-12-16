@@ -1,7 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../theme/app_theme.dart';
+import '../design/st_theme.dart';
+import '../theme/app_colors.dart';
 
 /// Shows a one-time recovery code with a Copy button and a confirmation action.
 /// Resolves to true once the user confirms they have saved it.
@@ -14,7 +15,7 @@ Future<bool> showRecoveryCodeDialog(
     context: context,
     barrierDismissible: false,
     builder: (context) => Theme(
-      data: AppTheme.light,
+      data: STTheme.light,
       child: _RecoveryCodeDialog(code: code, title: title),
     ),
   );

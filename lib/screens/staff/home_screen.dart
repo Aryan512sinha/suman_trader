@@ -1,28 +1,23 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shimmer/shimmer.dart';
 
 import '../../constants.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
+import '../../state/auth_session.dart';
 import '../../state/stock_store.dart';
-import '../../theme/app_theme.dart';
+import '../../design/st_tokens.dart';
+import '../../design/st_widgets.dart';
 import '../../utils/custom_options.dart';
 import '../../utils/image_store.dart';
 import '../../utils/stock_filters.dart';
 import '../../widgets/bangle_card.dart';
-import '../../widgets/color_dot.dart';
-import '../../widgets/empty_state.dart';
-import '../../widgets/sync_button.dart';
-import '../../widgets/photo_viewer.dart';
-import '../../widgets/sell_sheet.dart';
-import '../../widgets/shimmer_card.dart';
-import '../../state/auth_session.dart';
+import '../../widgets/stock_filter_bar.dart';
 import '../../sync/sync_reload_mixin.dart';
 import 'add_edit_screen.dart';
-import '../auth/login_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -31,10 +26,8 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> with SyncAndReloadMixin<HomeScreen> {
-  static const double _expandedHeight = 168;
-  static const double _collapsedHeight = 64;
-
+class _HomeScreenState extends State<HomeScreen>
+    with SingleTickerProviderStateMixin, SyncAndReloadMixin<HomeScreen> {
   final StockStore _stock = StockStore();
   final TextEditingController _searchController = TextEditingController();
   Timer? _searchTimer;
@@ -42,9 +35,14 @@ class _HomeScreenState extends State<HomeScreen> with SyncAndReloadMixin<HomeScr
   String _search = '';
   String _colorFilter = 'All';
   String _sizeFilter = 'All';
-  bool _isGrid = false;
+  String _typeFilter = kAllTypes;
+  List<StockPhotoMatch>? _photoMatches;
   bool _loading = true;
-  bool _didAnimateFirstLoad = false;
+  late final _stockFade = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 150),
+    value: 1,
+  );
 
   // Derived values are refreshed only when data or filters change, never in build().
   List<Bangle> _visible = [];
@@ -66,6 +64,7 @@ class _HomeScreenState extends State<HomeScreen> with SyncAndReloadMixin<HomeScr
     _searchTimer?.cancel();
     _searchController.dispose();
     _stock.dispose();
+    _stockFade.dispose();
     super.dispose();
   }
 
@@ -90,89 +89,52 @@ class _HomeScreenState extends State<HomeScreen> with SyncAndReloadMixin<HomeScr
       search: _search,
       color: _colorFilter,
       size: _sizeFilter,
+      type: _typeFilter,
+      rankedMatches: _photoMatches,
     );
     _summary = summarize(_visible);
   }
 
   bool get _filtersActive =>
-      _search.isNotEmpty || _colorFilter != 'All' || _sizeFilter != 'All';
+      _search.isNotEmpty ||
+      _colorFilter != 'All' ||
+      _sizeFilter != 'All' ||
+      _typeFilter != kAllTypes ||
+      _photoMatches != null;
 
   Future<void> _loadInitial() async {
-    final data = await DbHelper.instance.getAll();
+    final data = await DbHelper.instance.getAll(includeEmbeddings: false);
     if (!mounted) return;
+    if (_loading &&
+        data.isNotEmpty &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      _stockFade.forward(from: 0);
+    }
     _stock.replaceAll(data);
     setState(() => _loading = false);
-    _startStaggerTimer();
-  }
-
-  void _startStaggerTimer() {
-    if (_didAnimateFirstLoad || _stock.items.value.isEmpty) return;
-    Future.delayed(const Duration(milliseconds: 700), () {
-      if (mounted) setState(() => _didAnimateFirstLoad = true);
-    });
   }
 
   Future<void> _openForm([Bangle? bangle]) async {
+    if (bangle != null) {
+      bangle = await DbHelper.instance.getStockItem(bangle.id!);
+      if (bangle == null || !mounted) return;
+    }
     final saved = await Navigator.push<Bangle?>(
       context,
-      MaterialPageRoute(builder: (_) => AddEditScreen(bangle: bangle)),
+      MaterialPageRoute(
+        builder: (_) => AddEditScreen(
+          bangle: bangle,
+          addedBy: AuthSession.instance.userId ?? 'staff',
+        ),
+      ),
     );
     if (saved == null || !mounted) return;
     _stock.upsert(saved);
   }
 
-  void _openPhoto(Bangle b) {
-    final tag = 'bangle-image-${b.id ?? 'new'}';
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => PhotoViewer(
-          path: b.imagePath,
-          heroTag: tag,
-          semanticLabel: 'Zoomed ${b.color} bangle photo',
-        ),
-      ),
-    );
-  }
-
-  Future<void> _sell(Bangle b) async {
-    final input = await showSellSheet(context, b);
-    if (input == null || !mounted) return;
-
-    final sale = await commitStockSale(
-      id: b.id!,
-      availableSets: b.sets,
-      availableBoxes: b.boxes,
-      setsInput: input.sets.toString(),
-      boxesInput: input.boxes.toString(),
-    );
-    if (sale == null || !mounted) return;
-
-    final remainingSets = b.sets - sale.sets;
-    final remainingBoxes = b.boxes - sale.boxes;
-    HapticFeedback.lightImpact();
-    _stock.setStock(
-      b.id!,
-      sets: remainingSets,
-      boxes: remainingBoxes,
-    );
-
-    _showUndoSnack(
-      'Sold ${sale.sets} sets and ${sale.boxes} boxes · $remainingSets sets and $remainingBoxes boxes left',
-      () async {
-        await DbHelper.instance.restoreStock(
-          b.id!,
-          sets: b.sets,
-          boxes: b.boxes,
-        );
-        if (mounted) {
-          _stock.setStock(b.id!, sets: b.sets, boxes: b.boxes);
-        }
-      },
-    );
-  }
-
   Future<void> _delete(Bangle b) async {
+    final originalRow = await DbHelper.instance.getStockItem(b.id!);
+    if (originalRow == null || !mounted) return;
     final original = await readIfExists(b.imagePath);
     final thumbnail = await readIfExists(thumbnailPathFor(b.imagePath));
     await DbHelper.instance.delete(b.id!);
@@ -188,7 +150,7 @@ class _HomeScreenState extends State<HomeScreen> with SyncAndReloadMixin<HomeScr
           original: original,
           thumbnail: thumbnail,
         );
-        await DbHelper.instance.restore(b);
+        await DbHelper.instance.restore(originalRow);
         if (mounted) _stock.upsert(b);
       },
     );
@@ -224,106 +186,168 @@ class _HomeScreenState extends State<HomeScreen> with SyncAndReloadMixin<HomeScr
       _search = '';
       _colorFilter = 'All';
       _sizeFilter = 'All';
+      _typeFilter = kAllTypes;
+      _photoMatches = null;
       _applyFilters();
     });
   }
 
-  void _logout() {
-    AuthSession.instance.logout();
-    if (mounted) {
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const LoginScreen()),
-        (route) => false,
-      );
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
+    final scores = {
+      for (final match in _photoMatches ?? const <StockPhotoMatch>[])
+        match.bangle.id: match.score,
+    };
     final hasItems = _stock.items.value.isNotEmpty;
+    final stockOpacity = MediaQuery.disableAnimationsOf(context)
+        ? kAlwaysCompleteAnimation
+        : _stockFade;
     return Scaffold(
-      // One add button only: the empty state owns it when there is no stock.
-      floatingActionButton: hasItems
-          ? FloatingActionButton.extended(
-              onPressed: () => _openForm(),
-              icon: const Icon(Icons.add),
-              label: const Text('Add Stock'),
-            )
-          : null,
+      backgroundColor: STTokens.bg,
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _openForm(),
+        backgroundColor: STTokens.primary,
+        foregroundColor: STTokens.surface,
+        icon: const Icon(Icons.add),
+        label: const Text('Add stock'),
+      ),
       body: SlidableAutoCloseBehavior(
         child: RefreshIndicator(
-          onRefresh: () => syncAndReload(_loadInitial),
+          onRefresh: () => refreshLocalThenSync(_loadInitial),
+          color: STTokens.primary,
+          backgroundColor: STTokens.surface,
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
-              _appBar(),
-              if (hasItems) ...[
-                SliverToBoxAdapter(
-                  child: _Summary(
-                    itemCount: _summary.itemCount,
-                    totalQuantity: _summary.totalQuantity,
-                    lowCount: _summary.lowCount,
+              SliverToBoxAdapter(
+                child: STHeader(
+                  eyebrow: 'Staff',
+                  title: 'Suman Traders',
+                  actions: [
+                    STHeaderAction(
+                      icon: Icons.sync,
+                      tooltip: syncing ? 'Syncing' : 'Sync now',
+                      onPressed:
+                          syncing ? () {} : () => syncAndReload(_loadInitial),
+                    ),
+                  ],
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                  STTokens.space16,
+                  STTokens.space16,
+                  STTokens.space16,
+                  STTokens.zero,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: STSummaryStrip(
+                    items: _summary.itemCount,
+                    quantity: _summary.totalQuantity,
+                    low: _summary.lowCount,
                   ),
                 ),
-                SliverToBoxAdapter(child: _filters()),
-              ],
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                  STTokens.space16,
+                  STTokens.space12,
+                  STTokens.space16,
+                  0,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: StockFilterBar(
+                    staffSearch: STSearchField(
+                      controller: _searchController,
+                      hint: 'Search colour, size or note',
+                      onChanged: _onSearchChanged,
+                    ),
+                    stockSnapshot: _stock.items.value,
+                    type: _typeFilter,
+                    matching: _photoMatches != null,
+                    search: _search,
+                    color: _colorFilter,
+                    size: _sizeFilter,
+                    onTypeChanged: (type) => setState(() {
+                      _typeFilter = type;
+                      _applyFilters();
+                    }),
+                    onMatchesChanged: (matches) => setState(() {
+                      _photoMatches = matches;
+                      _applyFilters();
+                    }),
+                  ),
+                ),
+              ),
+              SliverToBoxAdapter(child: _filters()),
+              if (_filtersActive)
+                SliverToBoxAdapter(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: STTokens.space16),
+                      child: TextButton.icon(
+                        onPressed: _clearFilters,
+                        icon: const Icon(Icons.filter_alt_off_outlined),
+                        label: const Text('Clear filters'),
+                      ),
+                    ),
+                  ),
+                ),
               if (_loading)
-                SliverList.builder(
-                  itemCount: 4,
-                  itemBuilder: (_, __) => const Padding(
-                    padding: EdgeInsets.fromLTRB(16, 0, 16, 10),
-                    child: RepaintBoundary(child: ShimmerCard()),
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(
+                    STTokens.space16,
+                    STTokens.space12,
+                    STTokens.space16,
+                    STTokens.space32 * 3,
+                  ),
+                  sliver: SliverList.builder(
+                    itemCount: 4,
+                    itemBuilder: (_, __) => const Padding(
+                      padding: EdgeInsets.only(bottom: STTokens.space12),
+                      child: RepaintBoundary(child: _LoadingStockCard()),
+                    ),
                   ),
                 )
               else if (!hasItems)
-                SliverFillRemaining(
+                const SliverFillRemaining(
                   hasScrollBody: false,
-                  child: EmptyState(
-                    title: 'No bangles yet',
-                    message:
-                        'Add your first item. Photos and stock stay on this device.',
-                    buttonLabel: 'Add Stock',
-                    onAction: () => _openForm(),
+                  child: _EmptyStockState(
+                    icon: Icons.inventory_2_outlined,
+                    title: 'No stock yet',
+                    message: 'Add your first item to see it here.',
                   ),
                 )
               else if (_visible.isEmpty)
-                SliverFillRemaining(
+                const SliverFillRemaining(
                   hasScrollBody: false,
-                  child: EmptyState(
+                  child: _EmptyStockState(
                     icon: Icons.search_off_outlined,
-                    title: 'No matching bangles',
+                    title: 'No matching stock',
                     message: 'Try another search or clear the filters.',
-                    buttonLabel: 'Clear filters',
-                    buttonIcon: Icons.filter_alt_off_outlined,
-                    onAction: _clearFilters,
-                  ),
-                )
-              else if (_isGrid)
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
-                  sliver: SliverGrid.builder(
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount:
-                          MediaQuery.sizeOf(context).width >= 600 ? 3 : 2,
-                      crossAxisSpacing: 10,
-                      mainAxisSpacing: 10,
-                      childAspectRatio: 0.72,
-                    ),
-                    itemCount: _visible.length,
-                    itemBuilder: (context, index) =>
-                        _tile(context, _visible[index], index),
                   ),
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
-                  sliver: SliverList.builder(
-                    itemCount: _visible.length,
-                    itemBuilder: (context, index) => Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: _tile(context, _visible[index], index),
-                    ),
+                  padding: const EdgeInsets.fromLTRB(
+                    STTokens.space16,
+                    STTokens.space12,
+                    STTokens.space16,
+                    STTokens.space32 * 3,
                   ),
+                  sliver: SliverFadeTransition(
+                      opacity: stockOpacity,
+                      sliver: SliverList.builder(
+                        itemCount: _visible.length,
+                        itemBuilder: (context, index) => Padding(
+                          padding:
+                              const EdgeInsets.only(bottom: STTokens.space8),
+                          child: _tile(
+                              _visible[index], scores[_visible[index].id]),
+                        ),
+                      )),
                 ),
             ],
           ),
@@ -332,270 +356,86 @@ class _HomeScreenState extends State<HomeScreen> with SyncAndReloadMixin<HomeScr
     );
   }
 
-  Widget _tile(BuildContext context, Bangle bangle, int index) {
-    Widget child = RepaintBoundary(
-      child: KeyedSubtree(
+  Widget _tile(Bangle bangle, double? score) => RepaintBoundary(
         key: ValueKey(bangle.id),
-        child: _slidableCard(bangle),
-      ),
-    );
-    if (_didAnimateFirstLoad) return child;
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: Duration(milliseconds: 220 + (index % 8) * 30),
-      curve: Curves.easeOutCubic,
-      builder: (context, value, child) => Opacity(
-        opacity: value,
-        child: Transform.translate(
-          offset: Offset(0, (1 - value) * 12),
-          child: child,
-        ),
-      ),
-      child: child,
-    );
-  }
-
-  SliverAppBar _appBar() {
-    final toggleTooltip = _isGrid ? 'Switch to list' : 'Switch to grid';
-    return SliverAppBar(
-      title: const Text('Bangle Stock'),
-      pinned: true,
-      floating: true,
-      snap: true,
-      expandedHeight: _expandedHeight,
-      toolbarHeight: _collapsedHeight,
-      flexibleSpace: LayoutBuilder(
-        builder: (context, constraints) {
-          final t = ((constraints.maxHeight - _collapsedHeight) /
-                  (_expandedHeight - _collapsedHeight))
-              .clamp(0.0, 1.0)
-              .toDouble();
-          return ClipRect(
-            child: Stack(
-              children: [
-                Positioned(
-                  left: 16,
-                  right: 16,
-                  bottom: 8,
-                  // Hard swap instead of a per-frame large Opacity/saveLayer.
-                  child: Visibility(
-                    visible: t >= 0.6,
-                    maintainState: true,
-                    child: _searchField(),
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-      actions: [
-        Semantics(
-          button: true,
-          label: toggleTooltip,
-          child: IconButton(
-            tooltip: toggleTooltip,
-            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-            onPressed: () => setState(() => _isGrid = !_isGrid),
-            icon: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 200),
-              child: Icon(
-                key: ValueKey(_isGrid),
-                _isGrid ? Icons.view_list_outlined : Icons.grid_view_rounded,
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(width: 4),
-        SyncButton(onDone: _loadInitial, busy: syncing),
-        const SizedBox(width: 4),
-        Semantics(
-          button: true,
-          label: 'Logout',
-          child: IconButton(
-            tooltip: 'Logout',
-            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-            onPressed: _logout,
-            icon: const Icon(Icons.logout),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _searchField() {
-    const border = OutlineInputBorder(
-      borderRadius: BorderRadius.all(Radius.circular(16)),
-      borderSide: BorderSide.none,
-    );
-    return TextField(
-      controller: _searchController,
-      textInputAction: TextInputAction.search,
-      onChanged: _onSearchChanged,
-      decoration: InputDecoration(
-        hintText: 'Search colour, size or note',
-        prefixIcon: const Icon(Icons.search),
-        filled: true,
-        border: border,
-        enabledBorder: border,
-        focusedBorder: border,
-        suffixIcon: ValueListenableBuilder<TextEditingValue>(
-          valueListenable: _searchController,
-          builder: (context, value, _) => value.text.isEmpty
-              ? const SizedBox.shrink()
-              : IconButton(
-                  tooltip: 'Clear search',
-                  onPressed: _clearFilters,
-                  icon: const Icon(Icons.close),
-                ),
-        ),
-      ),
-    );
-  }
+        child: _slidableCard(bangle, score),
+      );
 
   Widget _filters() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      padding: const EdgeInsets.only(top: STTokens.searchToFiltersGap),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _chipRow('Colour', _colorOptions, _colorFilter,
-              showDots: true,
-              onChanged: (v) => setState(() {
-                    _colorFilter = v;
-                    _applyFilters();
-                  })),
-          const SizedBox(height: 8),
-          _chipRow('Size', _sizeOptions, _sizeFilter,
-              onChanged: (v) => setState(() {
-                    _sizeFilter = v;
-                    _applyFilters();
-                  })),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: STTokens.space16),
+            child: STSectionLabel('Colour'),
+          ),
+          const SizedBox(height: STTokens.space8),
+          _chipRow(_colorOptions, _colorFilter, showDots: true, onChanged: (v) {
+            setState(() {
+              _colorFilter = v;
+              _applyFilters();
+            });
+          }),
+          const SizedBox(height: STTokens.filterRowsGap),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: STTokens.space16),
+            child: STSectionLabel('Size'),
+          ),
+          const SizedBox(height: STTokens.space8),
+          _chipRow(_sizeOptions, _sizeFilter, allLabel: 'All sizes',
+              onChanged: (v) {
+            setState(() {
+              _sizeFilter = v;
+              _applyFilters();
+            });
+          }),
         ],
       ),
     );
   }
 
   Widget _chipRow(
-    String label,
     List<String> values,
     String selected, {
     bool showDots = false,
+    String allLabel = 'All',
     required ValueChanged<String> onChanged,
   }) {
-    final scheme = Theme.of(context).colorScheme;
-    // Clear is only useful once a filter is active.
-    final showClear = _filtersActive;
-    return Row(
-      children: [
-        SizedBox(
-          width: 52,
-          child: Text(
-            label,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-          ),
+    return Padding(
+      padding: const EdgeInsets.only(left: STTokens.space16),
+      child: SizedBox(
+        height: STTokens.chipHeight,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: values.length,
+          separatorBuilder: (_, __) => const SizedBox(width: STTokens.space8),
+          itemBuilder: (context, index) {
+            final value = values[index];
+            return STChip(
+              label: value == 'All' ? allLabel : value,
+              selected: selected == value,
+              dotColor: showDots && value != 'All' ? swatchFor(value) : null,
+              onTap: () => onChanged(value),
+            );
+          },
         ),
-        Expanded(
-          child: SizedBox(
-            height: 40,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: values.length + (showClear ? 1 : 0),
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, index) {
-                if (showClear && index == values.length) {
-                  return _filterChip(
-                    context: context,
-                    scheme: scheme,
-                    label: 'Clear',
-                    selected: false,
-                    avatar: const Icon(Icons.close, size: 16),
-                    onSelected: (_) => _clearFilters(),
-                  );
-                }
-                final value = values[index];
-                final isSelected = selected == value;
-                return _filterChip(
-                  context: context,
-                  scheme: scheme,
-                  label: value,
-                  selected: isSelected,
-                  avatar: showDots && value != 'All'
-                      ? ColorDot(color: value, size: 10)
-                      : null,
-                  onSelected: (_) => onChanged(value),
-                );
-              },
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 
-  Widget _filterChip({
-    required BuildContext context,
-    required ColorScheme scheme,
-    required String label,
-    required bool selected,
-    required ValueChanged<bool> onSelected,
-    Widget? avatar,
-  }) {
-    return FilterChip(
-      avatar: avatar,
-      label: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 150),
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                color: selected ? scheme.onPrimaryContainer : scheme.onSurface,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              ),
-        ),
-      ),
-      selected: selected,
-      showCheckmark: true,
-      checkmarkColor: scheme.onPrimaryContainer,
-      side: BorderSide(
-        color: selected ? scheme.primary : scheme.outlineVariant,
-        width: 1,
-      ),
-      backgroundColor: scheme.surfaceContainerHighest,
-      selectedColor: scheme.primaryContainer,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      labelPadding: const EdgeInsets.symmetric(horizontal: 6),
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      onSelected: onSelected,
-    );
-  }
-
-  Widget _slidableCard(Bangle b) {
+  Widget _slidableCard(Bangle b, double? score) {
     return Slidable(
       groupTag: 'bangle-stock',
-      startActionPane: ActionPane(
-        motion: const DrawerMotion(),
-        extentRatio: 0.25,
-        children: [
-          SlidableAction(
-            onPressed: b.quantity > 0 ? (_) => _sell(b) : null,
-            backgroundColor: AppColors.inStock,
-            foregroundColor: Colors.white,
-            icon: Icons.sell,
-            label: 'Sell',
-          ),
-        ],
-      ),
       endActionPane: ActionPane(
         motion: const DrawerMotion(),
         extentRatio: 0.25,
         children: [
           SlidableAction(
             onPressed: (_) => _delete(b),
-            backgroundColor: AppColors.outOfStock,
-            foregroundColor: Colors.white,
+            backgroundColor: STTokens.danger,
+            foregroundColor: STTokens.surface,
             icon: Icons.delete_outline,
             label: 'Delete',
           ),
@@ -603,99 +443,116 @@ class _HomeScreenState extends State<HomeScreen> with SyncAndReloadMixin<HomeScr
       ),
       child: BangleCard(
         bangle: b,
+        matchScore: score,
+        heroTag: 'bangle-image-${b.id ?? 'new'}',
         onTap: () => _openForm(b),
-        onSell: () => _sell(b),
-        onPhotoTap: () => _openPhoto(b),
+        showSell: false,
       ),
     );
   }
 }
 
-class _Summary extends StatelessWidget {
-  const _Summary({
-    required this.itemCount,
-    required this.totalQuantity,
-    required this.lowCount,
-  });
-
-  final int itemCount;
-  final int totalQuantity;
-  final int lowCount;
+class _LoadingStockCard extends StatelessWidget {
+  const _LoadingStockCard();
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-      child: Row(
-        children: [
-          Expanded(
-            child: _stat(context, 'Items', '$itemCount',
-                Icons.inventory_2_outlined, scheme.primary),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _stat(context, 'Quantity', '$totalQuantity',
-                Icons.layers_outlined, scheme.secondary),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _stat(context, 'Low stock', '$lowCount',
-                Icons.warning_amber_outlined, AppColors.lowStock),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _stat(
-    BuildContext context,
-    String label,
-    String value,
-    IconData icon,
-    Color color,
-  ) {
-    return SizedBox(
-      height: 68,
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: SizedBox(
-              width: 104,
-              child: Row(
+    return Shimmer.fromColors(
+      baseColor: STTokens.sand,
+      highlightColor: STTokens.surface,
+      child: STCard(
+        child: Row(
+          children: [
+            Container(
+              width: STTokens.stockPhotoSize,
+              height: STTokens.stockPhotoSize,
+              decoration: BoxDecoration(
+                color: STTokens.surface,
+                borderRadius: BorderRadius.circular(STTokens.radiusMd),
+              ),
+            ),
+            const SizedBox(width: STTokens.space12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(icon, size: 18, color: color),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          value,
-                          style: Theme.of(context).textTheme.titleMedium,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          label,
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodySmall
-                              ?.copyWith(fontSize: 11),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
+                  Container(
+                    width: STTokens.space32 * 4,
+                    height: STTokens.space4 * 3,
+                    color: STTokens.surface,
+                  ),
+                  const SizedBox(height: STTokens.space8),
+                  Container(
+                    width: STTokens.space32 * 3,
+                    height: STTokens.space4 * 3,
+                    color: STTokens.surface,
+                  ),
+                  const SizedBox(height: STTokens.space8),
+                  Container(
+                    width: STTokens.space32 * 2,
+                    height: STTokens.space4 * 3,
+                    color: STTokens.surface,
                   ),
                 ],
               ),
             ),
-          ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyStockState extends StatelessWidget {
+  const _EmptyStockState({
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(STTokens.space16),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: STTokens.headerTitleSize * 3,
+              height: STTokens.headerTitleSize * 3,
+              decoration: const BoxDecoration(
+                color: STTokens.primaryTint,
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                icon,
+                size: STTokens.headerTitleSize + STTokens.space16,
+                color: STTokens.primary,
+              ),
+            ),
+            const SizedBox(height: STTokens.space20),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: STTokens.ink,
+                fontSize: STTokens.stockTitleSize,
+                fontWeight: STTokens.boldWeight,
+              ),
+            ),
+            const SizedBox(height: STTokens.space8),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: STTokens.inkSoft),
+            ),
+          ],
         ),
       ),
     );

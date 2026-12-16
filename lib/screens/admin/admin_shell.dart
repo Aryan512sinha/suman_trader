@@ -1,6 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-import 'admin_all_stock_screen.dart';
+import '../../design/st_widgets.dart';
 import 'admin_bill_screen.dart';
 import 'admin_income_screen.dart';
 import 'admin_inventory_screen.dart';
@@ -14,60 +14,73 @@ class AdminShell extends StatefulWidget {
 }
 
 class _AdminShellState extends State<AdminShell> {
+  final _pager = PageController();
   int _index = 0;
 
-  static const _tabs = <Widget>[
-    AdminInventoryScreen(),
-    AdminAllStockScreen(),
-    AdminBillScreen(),
-    AdminWholesalersScreen(),
-    AdminIncomeScreen(),
-  ];
+  @override
+  void dispose() {
+    _pager.dispose();
+    super.dispose();
+  }
+
+  void _select(int index) {
+    if (!_pager.hasClients) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pager.jumpToPage(index);
+    } else {
+      _pager.animateToPage(index,
+          duration: const Duration(milliseconds: 275), curve: Curves.easeInOut);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: IndexedStack(index: _index, children: _tabs),
-      bottomNavigationBar: Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(top: BorderSide(color: Color(0xFFE8DCC8))),
-        ),
-        child: SafeArea(
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: List.generate(5, (i) {
-              final labels = ['Inventory', 'All Stock', 'Bill', 'Wholesalers', 'Income'];
-              final icons = [Icons.inventory_2, Icons.all_inbox, Icons.receipt, Icons.store, Icons.attach_money];
-              final active = _index == i;
-              return InkWell(
-                onTap: () => setState(() => _index = i),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(icons[i], color: active ? const Color(0xFF0F4D3A) : Colors.grey),
-                      Text(labels[i],
-                          style: TextStyle(
-                              color: active ? const Color(0xFF0F4D3A) : Colors.grey,
-                              fontWeight: active ? FontWeight.bold : FontWeight.normal,
-                              fontSize: 11)),
-                    ],
-                  ),
-                ),
-              );
-            }),
-          ),
+      body: PageView.builder(
+        controller: _pager,
+        itemCount: 4,
+        onPageChanged: (index) => setState(() => _index = index),
+        itemBuilder: (context, index) => _KeepAdminPage(
+            child: switch (index) {
+          0 => const AdminInventoryScreen(),
+          1 => AdminBillScreen(active: _index == index),
+          2 => AdminWholesalersScreen(active: _index == index),
+          _ => AdminIncomeScreen(active: _index == index),
+        }),
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: STBottomNav(
+          index: _index,
+          onTap: _select,
+          items: const [
+            STNavItem(icon: Icons.inventory_2, label: 'Inventory'),
+            STNavItem(icon: Icons.receipt, label: 'Bill'),
+            STNavItem(icon: Icons.store, label: 'Wholesalers'),
+            STNavItem(icon: Icons.attach_money, label: 'Income'),
+          ],
         ),
       ),
     );
   }
 }
 
-class _Placeholder extends StatelessWidget {
-  const _Placeholder({required this.title});
-  final String title;
+class _KeepAdminPage extends StatefulWidget {
+  const _KeepAdminPage({required this.child});
+  final Widget child;
+
   @override
-  Widget build(BuildContext context) => Center(child: Text('$title — Coming soon'));
+  State<_KeepAdminPage> createState() => _KeepAdminPageState();
+}
+
+class _KeepAdminPageState extends State<_KeepAdminPage>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
 }

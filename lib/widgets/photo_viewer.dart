@@ -1,3 +1,5 @@
+import '../design/st_tokens.dart';
+import '../design/st_widgets.dart';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -19,18 +21,14 @@ class PhotoViewer extends StatelessWidget {
   Widget build(BuildContext context) {
     final file = File(path);
     return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        foregroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        title: const Text('Photo'),
-      ),
+      backgroundColor: STTokens.photoBackdrop,
+      appBar: const STHeader(eyebrow: 'Stock', showBack: true, title: 'Photo'),
       body: file.existsSync()
           ? PhotoView(
               imageProvider: FileImage(file),
               heroAttributes: PhotoViewHeroAttributes(tag: heroTag),
-              backgroundDecoration: const BoxDecoration(color: Colors.black),
+              backgroundDecoration:
+                  const BoxDecoration(color: STTokens.photoBackdrop),
               semanticLabel: semanticLabel,
               minScale: PhotoViewComputedScale.contained,
               maxScale: PhotoViewComputedScale.covered * 3,
@@ -42,12 +40,12 @@ class PhotoViewer extends StatelessWidget {
                   Icon(
                     Icons.broken_image_outlined,
                     size: 64,
-                    color: Colors.white.withValues(alpha: 0.7),
+                    color: STTokens.surface.withValues(alpha: 0.7),
                   ),
                   const SizedBox(height: 12),
                   const Text(
                     'Photo unavailable',
-                    style: TextStyle(color: Colors.white),
+                    style: TextStyle(color: STTokens.surface),
                   ),
                 ],
               ),

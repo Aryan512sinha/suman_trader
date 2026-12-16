@@ -24,6 +24,8 @@ const List<String> kSizes = ["2'4", "2'6", "2'8", "2'12"];
 
 const List<String> kUnits = ['Packet', 'Set'];
 
+const kAllTypes = 'All';
+
 const List<String> kBangleTypes = [
   'Churi',
   'Lathi',

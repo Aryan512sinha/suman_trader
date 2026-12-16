@@ -6,6 +6,12 @@ class SharedAxisPageTransitionsBuilder extends PageTransitionsBuilder {
   const SharedAxisPageTransitionsBuilder();
 
   @override
+  Duration get transitionDuration => const Duration(milliseconds: 200);
+
+  @override
+  Duration get reverseTransitionDuration => transitionDuration;
+
+  @override
   Widget buildTransitions<T>(
     PageRoute<T> route,
     BuildContext context,
@@ -13,7 +19,10 @@ class SharedAxisPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (route.settings.name == Navigator.defaultRouteName) return child;
+    if (MediaQuery.disableAnimationsOf(context) ||
+        route.settings.name == Navigator.defaultRouteName) {
+      return child;
+    }
     return SharedAxisTransition(
       animation: animation,
       secondaryAnimation: secondaryAnimation,

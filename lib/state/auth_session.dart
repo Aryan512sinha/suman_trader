@@ -8,18 +8,23 @@ class AuthSession extends ChangeNotifier {
   static final AuthSession instance = AuthSession._();
 
   AppRole? _role;
+  String? _userId;
+
+  String? get userId => _userId;
 
   AppRole? get role => _role;
 
   bool get isLoggedIn => _role != null;
 
-  void login(AppRole role) {
+  void login(AppRole role, {String? userId}) {
+    _userId = userId;
     _role = role;
     notifyListeners();
   }
 
   void logout() {
     _role = null;
+    _userId = null;
     notifyListeners();
   }
 }

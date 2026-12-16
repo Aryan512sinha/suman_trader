@@ -8,9 +8,12 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../design/st_tokens.dart';
+import '../../design/st_widgets.dart';
 import '../../constants.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
+import '../../state/auth_session.dart';
 import '../../models/box_inventory.dart';
 import '../../services/bangle_embedding_service.dart';
 import '../../sync/sync_service.dart';
@@ -62,9 +65,6 @@ class _AddEditScreenState extends State<AddEditScreen> {
   bool _processingPhoto = false;
   bool _popCommitted = false;
 
-  /// New item only: true = "Box of sets", false = "Loose sets".
-  bool _packedInBoxes = true;
-
   /// Old box stock that has no contents recorded yet.
   bool _configureLegacyBoxes = false;
 
@@ -73,15 +73,14 @@ class _AddEditScreenState extends State<AddEditScreen> {
 
   bool get _boxManaged => _inventory != null && _inventory!.configured;
 
-  bool get _showBoxEditor =>
-      (widget.bangle == null && _packedInBoxes) || _configureLegacyBoxes;
+  bool get _showBoxEditor => widget.bangle == null || _configureLegacyBoxes;
 
   int get _setsValue => int.tryParse(_setsText.value) ?? 0;
   int get _boxesValue => int.tryParse(_boxesText.value) ?? 0;
 
   String get _signature =>
       '${_imagePath.value ?? ''}|${_desc.text}|${_setsText.value}|${_boxesText.value}|'
-      '${_type.value}|${_color.value}|${_size.value}|$_packedInBoxes|${_box.signature}';
+      '${_type.value}|${_color.value}|${_size.value}|${_box.signature}';
 
   bool get _dirty => !_saving && _signature != _initialSignature;
 
@@ -302,6 +301,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   void _showPickerSheet() {
     showModalBottomSheet(
       context: context,
+      sheetAnimationStyle: STTokens.sheetMotion(context),
       builder: (_) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -350,6 +350,16 @@ class _AddEditScreenState extends State<AddEditScreen> {
       }
     } else if (!_boxManaged && _setsValue + _boxesValue < 1) {
       _snack('Add at least one set or box.');
+      return;
+    }
+
+    final current = widget.bangle;
+    if (AuthSession.instance.role == AppRole.staff &&
+        current != null &&
+        !_boxManaged &&
+        !_configureLegacyBoxes &&
+        (_setsValue < current.sets || _boxesValue < current.boxes)) {
+      _snack('Ask an admin to reduce existing stock quantities.');
       return;
     }
 
@@ -466,8 +476,10 @@ class _AddEditScreenState extends State<AddEditScreen> {
       },
       child: Scaffold(
         resizeToAvoidBottomInset: false,
-        appBar: AppBar(
-          title: Text(widget.bangle == null ? 'Add Stock' : 'Edit Stock'),
+        appBar: STHeader(
+          eyebrow: 'Staff',
+          showBack: true,
+          title: widget.bangle == null ? 'Add stock' : 'Edit stock',
         ),
         body: Form(
           key: _formKey,
@@ -481,6 +493,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
                   physics: const ClampingScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                   children: [
+                    const STSectionLabel('Photo'),
+                    const SizedBox(height: 8),
                     _PhotoField(
                       path: _imagePath,
                       heroTag: _heroTag,
@@ -492,31 +506,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
                     const SizedBox(height: 20),
                     _section(
                       context: context,
-                      title: 'Details',
+                      title: 'Item details',
                       children: [
-                        if (widget.bangle == null) ...[
-                          Text('How is this stock packed?',
-                              style: theme.textTheme.bodySmall),
-                          const SizedBox(height: 8),
-                          SegmentedButton<bool>(
-                            segments: const [
-                              ButtonSegment(
-                                value: true,
-                                icon: Icon(Icons.inventory_2_outlined),
-                                label: Text('Box of sets'),
-                              ),
-                              ButtonSegment(
-                                value: false,
-                                icon: Icon(Icons.view_agenda_outlined),
-                                label: Text('Loose sets'),
-                              ),
-                            ],
-                            selected: {_packedInBoxes},
-                            onSelectionChanged: (v) =>
-                                setState(() => _packedInBoxes = v.first),
-                          ),
-                          const SizedBox(height: 20),
-                        ],
                         Text('Bangle type', style: theme.textTheme.bodySmall),
                         const SizedBox(height: 8),
                         DropdownButtonFormField<String>(
@@ -571,7 +562,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
                               padding: const EdgeInsets.only(bottom: 12),
                               child: Text(
                                 'This item already has ${widget.bangle!.boxes} boxes. '
-                                'Tell us what is inside one box so loose sets can be sold.',
+                                'Tell us what is inside one box.',
                                 style: theme.textTheme.bodySmall,
                               ),
                             ),
@@ -583,14 +574,6 @@ class _AddEditScreenState extends State<AddEditScreen> {
                           ),
                         ] else if (_boxManaged)
                           _boxSummary(theme)
-                        else if (widget.bangle == null)
-                          _QuantityField(
-                            label: 'Number of loose sets',
-                            controller: _setsController,
-                            value: _setsText,
-                            onStep: (delta) => _changeCount(
-                                _setsController, _setsValue, delta),
-                          )
                         else ...[
                           _QuantityField(
                             label: 'Sets',
@@ -752,6 +735,13 @@ class _PhotoField extends StatelessWidget {
                     height: height,
                     width: double.infinity,
                     color: theme.colorScheme.surfaceContainerHighest,
+                    foregroundDecoration: processing
+                        ? BoxDecoration(
+                            color:
+                                STTokens.photoBackdrop.withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(20),
+                          )
+                        : null,
                     child: value == null
                         ? Column(
                             mainAxisAlignment: MainAxisAlignment.center,
@@ -772,12 +762,6 @@ class _PhotoField extends StatelessWidget {
                             height: height,
                             semanticLabel: 'Selected bangle photo',
                           ),
-                    foregroundDecoration: processing
-                        ? BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.35),
-                            borderRadius: BorderRadius.circular(20),
-                          )
-                        : null,
                   ),
                 ),
               ),
@@ -983,17 +967,14 @@ Widget _section({
   required String title,
   required List<Widget> children,
 }) {
-  return Card(
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 16),
-          ...children,
-        ],
-      ),
+  return STCard(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(title, style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 16),
+        ...children,
+      ],
     ),
   );
 }

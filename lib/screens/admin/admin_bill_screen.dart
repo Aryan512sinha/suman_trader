@@ -1,25 +1,32 @@
+import 'package:intl/intl.dart';
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../db/db_helper.dart';
+import '../../design/st_tokens.dart';
+import '../../design/st_widgets.dart';
 import '../../models/bangle.dart';
 import '../../models/box_inventory.dart';
-import 'bill_history_screen.dart';
-import 'bill_preview_screen.dart';
+import '../../services/billing_calculations.dart';
 import '../../sync/sync_reload_mixin.dart';
-import '../../theme/app_colors.dart';
 import '../../widgets/bangle_image.dart';
 import '../../widgets/sync_button.dart';
+import 'bill_history_screen.dart';
+import 'bill_preview_screen.dart';
 
 class AdminBillScreen extends StatefulWidget {
   const AdminBillScreen({
     super.key,
     this.initialBangle,
     this.closeOnSave = false,
+    this.active = true,
   });
 
   final Bangle? initialBangle;
   final bool closeOnSave;
+  final bool active;
 
   @override
   State<AdminBillScreen> createState() => _AdminBillScreenState();
@@ -40,9 +47,33 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   List<Bangle> _stock = [];
   final Map<int, BoxInventory> _boxInventories = {};
   String _customerType = 'wholesaler';
+  String _paymentMode = defaultPaymentMode;
+  DateTime? _expectedDate;
   int? _selectedCustomerId;
+  bool _choosingCustomer = false;
+  Future<double?>? _previousDue;
+
+  Map<String, Object?>? get _selectedCustomer => _customers
+      .where((customer) => customer['id'] == _selectedCustomerId)
+      .firstOrNull;
+
+  Future<double?> _readPreviousDue(int wholesalerId) async {
+    final balances = await DbHelper.instance.getWholesalerTotals([
+      {'id': wholesalerId},
+    ]);
+    return balances[wholesalerId]?.due;
+  }
+
+  void _refreshPreviousDue() {
+    final id = _selectedCustomer?['wholesaler_id'] as int?;
+    _previousDue = id == null ? null : _readPreviousDue(id);
+  }
+
   bool _loadingCustomers = true;
   bool _saving = false;
+  final _validationKey = GlobalKey();
+  Object? _validationTarget;
+  String? _validationMessage;
 
   double get _subtotal => _lines.fold(0, (sum, line) => sum + line.total);
   double get _discountRate {
@@ -60,6 +91,10 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   double get _due => _roundCurrency(_total - _paid);
 
   @override
+  Set<String> get syncTables =>
+      const {'wholesalers', 'local_bills', 'bangles', 'box_inventory'};
+
+  @override
   void initState() {
     super.initState();
     final initialBangle = widget.initialBangle;
@@ -74,6 +109,12 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   }
 
   @override
+  void didUpdateWidget(covariant AdminBillScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) _reloadBilling();
+  }
+
+  @override
   void dispose() {
     for (final line in _lines) {
       line.dispose();
@@ -85,12 +126,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
 
   Future<void> _loadStock() async {
     try {
-      final stock = await DbHelper.instance.getAll();
-      final inventories = <int, BoxInventory>{};
-      for (final item in stock) {
-        final inventory = await DbHelper.instance.getBoxInventory(item.id!);
-        if (inventory != null) inventories[item.id!] = inventory;
-      }
+      final stock = await DbHelper.instance.getAll(includeEmbeddings: false);
+      final inventories = await DbHelper.instance.getBoxInventories();
       if (mounted) {
         setState(() {
           _stock = stock;
@@ -108,10 +145,11 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   }
 
   Future<void> _loadCustomers() async {
-    setState(() => _loadingCustomers = true);
+    final type = _customerType;
+    if (_customers.isEmpty) setState(() => _loadingCustomers = true);
     try {
-      final customers = await DbHelper.instance.getBillCustomers(_customerType);
-      if (!mounted) return;
+      final customers = await DbHelper.instance.getBillCustomers(type);
+      if (!mounted || type != _customerType) return;
       setState(() {
         _customers = customers;
         if (!_customers
@@ -119,23 +157,66 @@ class _AdminBillScreenState extends State<AdminBillScreen>
           _selectedCustomerId = null;
         }
         _loadingCustomers = false;
+        _refreshPreviousDue();
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || type != _customerType) return;
       setState(() => _loadingCustomers = false);
       _showMessage('Could not load customers: $error', isError: true);
     }
   }
 
-  void _addLine(Bangle bangle) {
-    final existing = _lines.where((line) => line.bangle.id == bangle.id);
-    if (existing.isNotEmpty) {
-      _showMessage('${bangle.color} is already on this bill.');
+  void _addLine(Bangle bangle, {_BillLine? from}) {
+    final inventory = _boxInventories[bangle.id];
+    final line = _newLine(bangle);
+    if (inventory != null) {
+      final variant = inventory.variants
+          .where((variant) =>
+              inventory.availableFor(variant) > 0 &&
+              !_lines.any((other) =>
+                  other.bangle.id == bangle.id &&
+                  other.saleMode == 'loose' &&
+                  other.variantColor == variant.color &&
+                  other.variantSize == variant.size))
+          .firstOrNull;
+      if (variant != null) {
+        line.variantColor = variant.color;
+        line.variantSize = variant.size;
+      } else if (from == null &&
+          inventory.sealedBoxes > 0 &&
+          !_lines.any((other) =>
+              other.bangle.id == bangle.id && other.saleMode == 'box')) {
+        line.saleMode = 'box';
+      } else if (_lines.any((other) => other.bangle.id == bangle.id)) {
+        line.dispose();
+        _showValidation(from ?? 'items',
+            'All available colour and size variants are already on this bill.');
+        return;
+      }
+    } else if (_lines.any((other) => other.bangle.id == bangle.id)) {
+      line.dispose();
+      _showValidation(
+          'items', '${bangle.color} · ${bangle.size} is already on this bill.');
       return;
     }
-    final line = _newLine(bangle);
-    setState(() => _lines.add(line));
+    setState(() {
+      _lines.add(line);
+      _validationTarget = null;
+    });
   }
+
+  bool _hasVariant(_BillLine line, String mode, String? color, String? size) =>
+      _lines.any((other) =>
+          !identical(other, line) &&
+          other.bangle.id == line.bangle.id &&
+          other.saleMode == mode &&
+          (mode == 'box' ||
+              (other.variantColor == color && other.variantSize == size)));
+
+  int _reservedBoxes(_BillLine line) => _lines
+      .where((other) =>
+          other.bangle.id == line.bangle.id && other.saleMode == 'box')
+      .fold(0, (total, other) => total + (int.tryParse(other.sets.text) ?? 0));
 
   _BillLine _newLine(Bangle bangle) {
     final line = _BillLine(bangle);
@@ -147,18 +228,23 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   }
 
   void _removeLine(_BillLine line) {
-    setState(() => _lines.remove(line));
+    setState(() {
+      _lines.remove(line);
+      _validationTarget = null;
+    });
     line.dispose();
   }
 
   void _refreshTotal() {
-    if (mounted) setState(() {});
+    if (mounted) setState(() => _validationTarget = null);
   }
 
   List<Bangle> _colorVariants(_BillLine line) {
     final variants = <String, Bangle>{};
     for (final bangle in _stock) {
-      if (bangle.type == line.bangle.type && bangle.size == line.bangle.size) {
+      if (bangle.type == line.bangle.type &&
+          bangle.size == line.bangle.size &&
+          !_boxInventories.containsKey(bangle.id)) {
         variants.putIfAbsent(bangle.color.toLowerCase(), () => bangle);
       }
     }
@@ -171,7 +257,15 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     final variants = _colorVariants(line);
     final selected = variants.firstWhere((bangle) => bangle.id == bangleId);
     if (selected.id == line.bangle.id) return;
-    setState(() => line.bangle = selected);
+    if (_lines.any((other) => other.bangle.id == selected.id)) {
+      _showValidation(line,
+          '${selected.color} · ${selected.size} is already on this bill.');
+      return;
+    }
+    setState(() {
+      line.bangle = selected;
+      _validationTarget = null;
+    });
     line.sets.text = '0';
     line.boxes.text = '0';
   }
@@ -179,8 +273,11 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   Future<void> _changeCustomerType(String? type) async {
     if (type == null || type == _customerType) return;
     setState(() {
+      _validationTarget = null;
       _customerType = type;
       _selectedCustomerId = null;
+      _choosingCustomer = false;
+      _previousDue = null;
       _customers = [];
     });
     await _loadCustomers();
@@ -207,7 +304,17 @@ class _AdminBillScreenState extends State<AdminBillScreen>
         address: details['address'],
       );
       await _loadCustomers();
-      if (mounted) setState(() => _selectedCustomerId = id);
+      if (mounted) {
+        setState(() {
+          _selectedCustomerId = id;
+          _choosingCustomer = false;
+          _refreshPreviousDue();
+          _validationTarget = null;
+        });
+        if (_customerType == 'wholesaler') {
+          await syncAndReload(_reloadBilling, waitForCurrent: true);
+        }
+      }
     } catch (error) {
       if (mounted) {
         _showMessage('Could not save customer: $error', isError: true);
@@ -216,7 +323,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   }
 
   Future<void> _chooseBangle() async {
-    final stock = await DbHelper.instance.getAll();
+    final stock = await DbHelper.instance.getAll(includeEmbeddings: false);
     if (!mounted) return;
     setState(() => _stock = stock);
     final candidates = stock.where((bangle) {
@@ -227,6 +334,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     }).toList();
     final selected = await showModalBottomSheet<Bangle>(
       context: context,
+      sheetAnimationStyle: STTokens.sheetMotion(context),
       showDragHandle: true,
       isScrollControlled: true,
       builder: (context) => SafeArea(
@@ -260,16 +368,31 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     if (selected != null && mounted) _addLine(selected);
   }
 
+  Future<void> _pickExpectedDate() async {
+    final now = kolkataDate(DateTime.now());
+    final today = DateTime(now.year, now.month, now.day);
+    final selected = _expectedDate;
+    final date = await showDatePicker(
+      context: context,
+      initialDate:
+          selected == null || selected.isBefore(today) ? today : selected,
+      firstDate: today,
+      lastDate: DateTime(today.year + 10, 12, 31),
+    );
+    if (mounted && date != null) setState(() => _expectedDate = date);
+  }
+
   Future<void> _createBill() async {
     if (_saving) return;
     if (_selectedCustomerId == null) {
-      _showMessage(
-          'Select a ${_customerType == 'retail' ? 'retailer' : 'wholesaler'}.',
-          isError: true);
+      _showValidation(
+        'customer',
+        'Select a ${_customerType == 'retail' ? 'retailer' : 'wholesaler'}.',
+      );
       return;
     }
     if (_lines.isEmpty) {
-      _showMessage('Add at least one bangle to the bill.', isError: true);
+      _showValidation('items', 'Add at least one bangle to the bill.');
       return;
     }
     for (final line in _lines) {
@@ -277,30 +400,51 @@ class _AdminBillScreenState extends State<AdminBillScreen>
       final boxes = int.tryParse(line.boxes.text.trim());
       final unitPrice = double.tryParse(line.unitPrice.text.trim());
       if (line.boxInventory case final inventory?) {
-        final quantity = int.tryParse(line.sets.text.trim());
         if (!inventory.configured) {
-          _showMessage('Staff must enter this box’s contents first.',
-              isError: true);
+          _showValidation(line, 'Staff must enter this box’s contents first.');
           return;
         }
-        if (quantity == null ||
-            quantity < 1 ||
+        if (sets == null ||
+            sets < 1 ||
             unitPrice == null ||
             !unitPrice.isFinite ||
             unitPrice < 0) {
-          _showMessage('Enter a valid quantity and price.', isError: true);
+          _showValidation(
+            sets == null || sets < 1 ? line.sets : line.unitPrice,
+            'Enter a valid quantity and price.',
+          );
           return;
         }
-        if (line.saleMode == 'box' && quantity > inventory.sealedBoxes) {
-          _showMessage(
-              'Only ${inventory.sealedBoxes} sealed boxes are available.',
-              isError: true);
+        if (line.saleMode == 'box' && sets > inventory.sealedBoxes) {
+          _showValidation(
+            line.sets,
+            'Only ${inventory.sealedBoxes} sealed boxes are available.',
+          );
           return;
         }
-        if (line.saleMode == 'loose' &&
-            (line.variantColor == null || line.variantSize == null)) {
-          _showMessage('Choose the loose-set colour and size.', isError: true);
+        if (_hasVariant(
+            line, line.saleMode, line.variantColor, line.variantSize)) {
+          _showValidation(line,
+              'This variant is already on the bill. Increase its quantity there.');
           return;
+        }
+        if (line.saleMode == 'loose') {
+          final variant = inventory.variants
+              .where((variant) =>
+                  variant.color == line.variantColor &&
+                  variant.size == line.variantSize)
+              .firstOrNull;
+          if (variant == null) {
+            _showValidation(line, 'Choose the loose-set colour and size.');
+            return;
+          }
+          final available = inventory.availableFor(variant,
+              reservedBoxes: _reservedBoxes(line));
+          if (sets > available) {
+            _showValidation(line.sets,
+                'Only $available sets of ${variant.color} · ${variant.size} are available.');
+            return;
+          }
         }
         continue;
       }
@@ -309,20 +453,20 @@ class _AdminBillScreenState extends State<AdminBillScreen>
           boxes == null ||
           boxes < 0 ||
           sets + boxes < 1) {
-        _showMessage('Enter at least one set or box for ${line.bangle.color}.',
-            isError: true);
+        _showValidation(line.sets,
+            'Enter at least one set or box for ${line.bangle.color}.');
         return;
       }
       if (sets > line.bangle.sets || boxes > line.bangle.boxes) {
-        _showMessage(
+        _showValidation(
+          line.sets,
           'Available for ${line.bangle.color}: ${line.bangle.sets} sets and ${line.bangle.boxes} boxes.',
-          isError: true,
         );
         return;
       }
       if (unitPrice == null || !unitPrice.isFinite || unitPrice < 0) {
-        _showMessage('Enter a valid selling price for ${line.bangle.color}.',
-            isError: true);
+        _showValidation(line.unitPrice,
+            'Enter a valid selling price for ${line.bangle.color}.');
         return;
       }
     }
@@ -336,27 +480,56 @@ class _AdminBillScreenState extends State<AdminBillScreen>
         !discountPercent.isFinite ||
         discountPercent < 0 ||
         discountPercent > 100) {
-      _showMessage('Enter a discount between 0 and 100%.', isError: true);
+      _showValidation(_discountPercent, 'Enter a discount between 0 and 100%.');
       return;
     }
     if (paidAmount == null ||
         !paidAmount.isFinite ||
         paidAmount < 0 ||
         paidAmount > _total) {
-      _showMessage(
+      _showValidation(
+        _paidAmount,
         'Enter a paid amount between ₹0 and ${_formatAmount(_total)}.',
-        isError: true,
       );
+      return;
+    }
+
+    if (_customerType == 'retail' && _total <= 0) {
+      _showValidation(_lines.first.unitPrice,
+          'Enter a price so the retail total is greater than zero.');
       return;
     }
 
     setState(() => _saving = true);
     try {
+      if (_customerType == 'retail') {
+        final method = _paymentMode == 'online' ? 'online' : 'in cash';
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Confirm retail payment'),
+            content: Text('Did you receive ${_formatAmount(_total)} $method?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Create paid bill'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+      }
       final billId = await DbHelper.instance.saveBill(
         customerId: _selectedCustomerId!,
         customerType: _customerType,
         discountPercent: discountPercent,
         paidAmount: paidAmount,
+        paymentMode: _paymentMode,
+        expectedDate: _customerType == 'wholesaler' ? _expectedDate : null,
         items: [
           for (final line in _lines)
             if (line.boxInventory case final inventory?)
@@ -386,7 +559,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
       );
       if (!mounted) return;
       _showMessage('Bill #$billId created · Total ${_formatAmount(_total)}');
-      if (!mounted) return;
+      unawaited(syncAndReload(_reloadBilling, waitForCurrent: true));
       await Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => BillPreviewScreen(billId: billId)),
       );
@@ -400,6 +573,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
           }
           _lines.clear();
           _selectedCustomerId = null;
+          _expectedDate = null;
         });
         _discountPercent.text = '0';
         _paidAmount.text = '0';
@@ -412,153 +586,176 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     }
   }
 
+  Future<void> _reloadBilling() async {
+    await _loadStock();
+    if (mounted) await _loadCustomers();
+  }
+
   void _showMessage(String message, {bool isError = false}) {
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
       ..showSnackBar(
         SnackBar(
           content: Text(message),
-          backgroundColor: isError ? AppColors.outOfStock : AppColors.darkGreen,
+          backgroundColor: isError ? STTokens.danger : STTokens.primary,
         ),
       );
   }
 
+  void _showValidation(Object target, String message) {
+    setState(() {
+      _validationTarget = target;
+      _validationMessage = message;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final fieldContext = _validationKey.currentContext;
+      if (fieldContext != null) {
+        Scrollable.ensureVisible(fieldContext,
+            alignment: 0.7, duration: const Duration(milliseconds: 180));
+      }
+    });
+  }
+
+  Widget _validationFor(Object target) {
+    if (_validationTarget != target) return const SizedBox.shrink();
+    return Padding(
+      key: _validationKey,
+      padding: const EdgeInsets.only(top: STTokens.space4),
+      child: Semantics(
+        liveRegion: true,
+        child: Text(
+          _validationMessage!,
+          style: const TextStyle(color: STTokens.danger),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+    final isRetail = _customerType == 'retail';
     return Scaffold(
-      backgroundColor: AppColors.cream,
-      appBar: AppBar(
-        toolbarHeight: 72,
-        backgroundColor: AppColors.darkGreen,
-        foregroundColor: Colors.white,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Admin',
-              style: textTheme.labelSmall?.copyWith(
-                color: AppColors.gold,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            Text(
-              'New Bill',
-              style: textTheme.titleLarge?.copyWith(color: Colors.white),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.history),
-            tooltip: 'Bill history',
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const BillHistoryScreen()),
-              );
-            },
-          ),
-          SyncButton(onDone: _loadStock, busy: syncing),
-        ],
-      ),
       body: Column(
         children: [
+          STHeader(
+            eyebrow: 'Admin',
+            title: 'New bill',
+            actions: [
+              if (ModalRoute.of(context)?.canPop ?? false)
+                STHeaderAction(
+                  icon: Icons.arrow_back,
+                  tooltip: 'Back',
+                  onPressed: () => Navigator.maybePop(context),
+                ),
+              STHeaderAction(
+                icon: Icons.history,
+                tooltip: 'Bill history',
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const BillHistoryScreen()),
+                ),
+              ),
+              STHeaderAction.control(
+                control: SyncButton(
+                  onSync: () => syncAndReload(_reloadBilling),
+                  busy: syncing,
+                ),
+              ),
+            ],
+          ),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: () => syncAndReload(_loadStock),
-              child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-              children: [
-                _fieldLabel('Customer type', textTheme),
-                const SizedBox(height: 6),
-                DropdownButtonFormField<String>(
-                  initialValue: _customerType,
-                  decoration: const InputDecoration(
-                    filled: true,
-                    fillColor: AppColors.surfaceWhite,
-                  ),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'wholesaler',
-                      child: Text('Wholesaler'),
-                    ),
-                    DropdownMenuItem(value: 'retail', child: Text('Retailer')),
-                  ],
-                  onChanged: _changeCustomerType,
-                ),
-                const SizedBox(height: 12),
-                _fieldLabel(
-                  _customerType == 'retail'
-                      ? 'Select retailer'
-                      : 'Select wholesaler',
-                  textTheme,
-                ),
-                const SizedBox(height: 6),
-                Row(
+              onRefresh: () => refreshLocalThenSync(_reloadBilling),
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(STTokens.space16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      child: DropdownButtonFormField<int>(
-                        initialValue: _selectedCustomerId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          filled: true,
-                          fillColor: AppColors.surfaceWhite,
-                        ),
-                        hint: Text(
-                            _loadingCustomers ? 'Loading...' : 'Choose name'),
-                        items: [
-                          for (final customer in _customers)
-                            DropdownMenuItem(
-                              value: customer['id'] as int,
-                              child: Text(
-                                customer['name'] as String,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                        ],
-                        onChanged: _loadingCustomers
-                            ? null
-                            : (id) => setState(() => _selectedCustomerId = id),
+                    const STSectionLabel('Customer'),
+                    const SizedBox(height: STTokens.space8),
+                    STSegmented(
+                      options: const ['Wholesaler', 'Retail'],
+                      index: isRetail ? 1 : 0,
+                      onChanged: (index) => _changeCustomerType(
+                        index == 0 ? 'wholesaler' : 'retail',
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    OutlinedButton(
-                      onPressed: _addCustomer,
-                      child: const Text('Add'),
+                    const SizedBox(height: STTokens.space12),
+                    if (_selectedCustomer case final customer?
+                        when !_choosingCustomer)
+                      _customerCard(customer, isRetail)
+                    else
+                      Row(
+                        children: [
+                          Expanded(child: _customerPicker(isRetail)),
+                          const SizedBox(width: STTokens.space8),
+                          SizedBox(
+                            height: STTokens.filledButtonHeight,
+                            child: OutlinedButton(
+                              onPressed: _addCustomer,
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: STTokens.primary),
+                                shape: const RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.all(
+                                      Radius.circular(STTokens.radiusMd)),
+                                ),
+                              ),
+                              child: const Text('Add'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    _validationFor('customer'),
+                    if (!isRetail) ...[
+                      const SizedBox(height: STTokens.space8),
+                      Row(children: [
+                        Expanded(
+                            child: OutlinedButton.icon(
+                          onPressed: _pickExpectedDate,
+                          icon: const Icon(Icons.calendar_today_outlined),
+                          label: Text(_expectedDate == null
+                              ? 'Expected date (optional)'
+                              : 'Expected: ${DateFormat.yMMMd().format(_expectedDate!)}'),
+                        )),
+                        if (_expectedDate != null)
+                          IconButton(
+                              tooltip: 'Clear expected date',
+                              icon: const Icon(Icons.close),
+                              onPressed: () =>
+                                  setState(() => _expectedDate = null)),
+                      ]),
+                    ],
+                    const SizedBox(height: STTokens.space20),
+                    const STSectionLabel('Items'),
+                    const SizedBox(height: STTokens.space8),
+                    for (final line in _lines)
+                      Padding(
+                        key: ObjectKey(line),
+                        padding:
+                            const EdgeInsets.only(bottom: STTokens.space12),
+                        child: _billLineCard(line),
+                      ),
+                    STDashedCard(
+                      padding: EdgeInsets.zero,
+                      borderColor: STTokens.primary,
+                      child: TextButton.icon(
+                        onPressed: _chooseBangle,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size.fromHeight(46),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Add more bangles'),
+                      ),
                     ),
+                    _validationFor('items'),
+                    if (_lines.isNotEmpty) _variantSummary(),
+                    const SizedBox(height: STTokens.space12),
+                    _totalCard(),
                   ],
                 ),
-                if (_customerType == 'wholesaler') ...[
-                  const SizedBox(height: 5),
-                  Text(
-                    'New wholesaler? Add name, firm, GST no, phone and address.',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: AppColors.darkGreen,
-                      fontSize: 11,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 14),
-                for (final line in _lines) ...[
-                  _billLineCard(line, textTheme),
-                  const SizedBox(height: 10),
-                ],
-                OutlinedButton.icon(
-                  onPressed: _chooseBangle,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add more bangles'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48),
-                    foregroundColor: AppColors.darkGreen,
-                    side: const BorderSide(color: AppColors.darkGreen),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                _totalCard(textTheme),
-              ],
+              ),
             ),
-          ),
           ),
           SafeArea(
             top: false,
@@ -566,11 +763,6 @@ class _AdminBillScreenState extends State<AdminBillScreen>
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
               child: FilledButton(
                 onPressed: _saving ? null : _createBill,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(52),
-                  backgroundColor: AppColors.darkGreen,
-                  foregroundColor: Colors.white,
-                ),
                 child: _saving
                     ? const SizedBox(
                         width: 22,
@@ -586,288 +778,475 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     );
   }
 
-  Widget _billLineCard(_BillLine line, TextTheme textTheme) {
+  Widget _customerCard(Map<String, Object?> customer, bool isRetail) {
+    final name = (customer['name'] as String).trim();
+    return STCard(
+      borderColor: STTokens.primary,
+      padding: const EdgeInsets.all(STTokens.space12),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 18,
+            backgroundColor: STTokens.tint,
+            foregroundColor: STTokens.primary,
+            child:
+                Text(name.isEmpty ? '?' : name.characters.first.toUpperCase()),
+          ),
+          const SizedBox(width: STTokens.space8),
+          Expanded(
+              child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(name,
+                  style: const TextStyle(fontWeight: STTokens.mediumWeight)),
+              if (!isRetail)
+                FutureBuilder<double?>(
+                  key: ValueKey(customer['id']),
+                  future: _previousDue,
+                  builder: (context, snapshot) => Text(
+                    snapshot.hasData
+                        ? 'Previous due ${_formatAmount(snapshot.data!)}'
+                        : snapshot.hasError
+                            ? 'Previous due unavailable'
+                            : 'Previous due',
+                    style: const TextStyle(
+                        color: STTokens.inkSoft,
+                        fontFeatures: STTokens.numberFeatures),
+                  ),
+                ),
+            ],
+          )),
+          TextButton(
+              onPressed: () => setState(() => _choosingCustomer = true),
+              child: const Text('Change')),
+        ],
+      ),
+    );
+  }
+
+  Widget _customerPicker(bool isRetail) => STSelectField<int>(
+        value: _selectedCustomerId,
+        hint: isRetail ? 'Choose retailer' : 'Choose wholesaler',
+        items: [
+          for (final customer in _customers)
+            DropdownMenuItem(
+              value: customer['id'] as int,
+              child: Text(
+                customer['name'] as String,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: _loadingCustomers
+            ? null
+            : (id) => setState(() {
+                  _selectedCustomerId = id;
+                  _choosingCustomer = false;
+                  _refreshPreviousDue();
+                  _validationTarget = null;
+                }),
+      );
+
+  Widget _select<T>({
+    required T? value,
+    required List<DropdownMenuItem<T>> items,
+    required ValueChanged<T?>? onChanged,
+    String? label,
+    String? hint,
+  }) =>
+      SizedBox(
+        height: STTokens.searchFieldHeight,
+        child: InputDecorator(
+          isEmpty: value == null,
+          decoration: InputDecoration(
+            labelText: label,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: STTokens.space12),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<T>(
+              value: value,
+              isExpanded: true,
+              isDense: true,
+              icon: const Icon(Icons.expand_more, color: STTokens.inkSoft),
+              hint: hint == null
+                  ? null
+                  : Text(hint, overflow: TextOverflow.ellipsis),
+              items: items,
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+      );
+
+  Widget _billLineCard(_BillLine line) {
     final bangle = line.bangle;
     final inventory = line.boxInventory;
-    return Card(
-      margin: EdgeInsets.zero,
-      color: AppColors.surfaceWhite,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: AppColors.beigeBorder, width: 0.6),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: BangleImage(
-                    path: bangle.imagePath,
-                    remotePath: bangle.imageRemotePath,
-                    bangleId: bangle.id,
-                    width: 60,
-                    height: 64,
-                    thumbnail: true,
-                  ),
+    final variantKey =
+        inventory == null ? null : line.selectedVariantKey(inventory);
+    const stockStyle = TextStyle(
+      color: STTokens.inkSoft,
+      fontSize: STTokens.stockSubtitleSize,
+    );
+    return STCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(STTokens.radiusSm),
+                child: BangleImage(
+                  path: bangle.imagePath,
+                  remotePath: bangle.imageRemotePath,
+                  bangleId: bangle.id,
+                  width: 56,
+                  height: 56,
+                  thumbnail: true,
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        bangle.type,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.titleMedium,
-                      ),
-                      Text(
-                        bangle.size,
-                        style: textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Remove bangle',
-                  onPressed: () => _removeLine(line),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (inventory != null) ...[
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                initialValue: line.saleMode,
-                decoration: const InputDecoration(labelText: 'Sell as'),
-                items: const [
-                  DropdownMenuItem(value: 'loose', child: Text('Loose set')),
-                  DropdownMenuItem(value: 'box', child: Text('Whole box')),
-                ],
-                onChanged: (value) => setState(() {
-                  line.saleMode = value ?? 'loose';
-                  line.sets.text = '0';
-                }),
               ),
-              if (line.saleMode == 'loose') ...[
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                  initialValue: line.selectedVariantKey(inventory),
-                  decoration:
-                      const InputDecoration(labelText: 'Set colour and size'),
-                  items: [
-                    for (final variant in inventory.variants)
-                      DropdownMenuItem(
-                        value: '${variant.color}|${variant.size}',
-                        child: Text('${variant.color} · ${variant.size}'),
+              const SizedBox(width: STTokens.space12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${bangle.color} · ${bangle.type} · ${bangle.size}',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: STTokens.mediumWeight,
                       ),
+                    ),
+                    Text(
+                      'In stock: ${bangle.sets} sets · ${inventory?.sealedBoxes ?? bangle.boxes} boxes',
+                      style: stockStyle,
+                    ),
                   ],
-                  onChanged: (value) => setState(() {
-                    final parts = value?.split('|');
-                    line.variantColor = parts?.first;
-                    line.variantSize =
-                        parts != null && parts.length > 1 ? parts[1] : null;
-                  }),
                 ),
-                Text(
-                  'Open boxes: ${inventory.totalOpenBoxes}. '
-                  'Sealed boxes: ${inventory.sealedBoxes}',
-                  style: textTheme.bodySmall,
-                ),
-                for (final open in inventory.openBoxes)
-                  Text(
-                    'Open ${open.id.substring(0, 6)}: ${open.contents.where((c) => (c.remainingSets ?? 0) > 0).map((c) => '${c.color} ${c.size} × ${c.remainingSets}').join(', ')}',
-                    style: textTheme.bodySmall,
-                  ),
-              ],
-              _numberField(
-                label: line.saleMode == 'loose'
-                    ? 'Number of sets'
-                    : 'Number of boxes',
-                controller: line.sets,
-                integerOnly: true,
               ),
-            ] else ...[
-              DropdownButtonFormField<int>(
-                key: ValueKey('bill-color-${line.hashCode}'),
-                initialValue: bangle.id,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Colour',
-                  filled: true,
-                  fillColor: AppColors.surfaceWhite,
-                ),
-                items: [
-                  for (final variant in _colorVariants(line))
-                    DropdownMenuItem(
-                      value: variant.id!,
-                      child: Text(variant.color),
-                    ),
-                ],
-                onChanged: (id) => _selectColor(line, id),
+              const SizedBox(width: STTokens.space4),
+              SizedBox(
+                width: 110,
+                child:
+                    _priceField(line.unitPrice, label: 'Price', rupees: true),
               ),
-              const SizedBox(height: 10),
-              Text(
-                'Available: ${bangle.sets} sets · ${bangle.boxes} boxes',
-                style: textTheme.bodySmall,
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: _numberField(
-                      label: 'No. of sets',
-                      controller: line.sets,
-                      integerOnly: true,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _numberField(
-                      label: 'No. of boxes',
-                      controller: line.boxes,
-                      integerOnly: true,
-                    ),
-                  ),
-                ],
+              IconButton(
+                tooltip: 'Remove bangle',
+                onPressed: () => _removeLine(line),
+                icon: const Icon(Icons.close, color: STTokens.inkSoft),
               ),
             ],
-            const SizedBox(height: 8),
-            _numberField(
-              label: 'Selling price',
-              controller: line.unitPrice,
+          ),
+          const SizedBox(height: STTokens.space12),
+          if (inventory != null) ...[
+            _select<String>(
+              value: line.saleMode,
+              label: 'Sell as',
+              items: const [
+                DropdownMenuItem(value: 'loose', child: Text('Loose set')),
+                DropdownMenuItem(value: 'box', child: Text('Whole box')),
+              ],
+              onChanged: (value) {
+                if (value == null || value == line.saleMode) return;
+                if (_hasVariant(
+                    line, value, line.variantColor, line.variantSize)) {
+                  _showValidation(line, 'This variant is already on the bill.');
+                  return;
+                }
+                setState(() {
+                  line.saleMode = value;
+                  line.sets.text = '0';
+                  _validationTarget = null;
+                });
+              },
             ),
-            const SizedBox(height: 8),
-            Text(
-              'Line total ${_formatAmount(line.total)}',
-              style: textTheme.bodySmall?.copyWith(
-                color: AppColors.darkGreen,
-                fontWeight: FontWeight.w600,
+            if (line.saleMode == 'loose') ...[
+              const SizedBox(height: STTokens.space12),
+              _select<String>(
+                value: variantKey,
+                label: 'Set colour and size',
+                items: [
+                  for (final variant in inventory.variants)
+                    DropdownMenuItem(
+                      value: '${variant.color}|${variant.size}',
+                      enabled:
+                          '${variant.color}|${variant.size}' == variantKey ||
+                              inventory.availableFor(variant,
+                                      reservedBoxes: _reservedBoxes(line)) >
+                                  0,
+                      child: Text('${variant.color} · ${variant.size}'),
+                    ),
+                ],
+                onChanged: (value) {
+                  if (value == null || value == variantKey) return;
+                  final selected = inventory.variants.firstWhere(
+                    (variant) => '${variant.color}|${variant.size}' == value,
+                  );
+                  if (_hasVariant(
+                      line, 'loose', selected.color, selected.size)) {
+                    _showValidation(line,
+                        '${selected.color} · ${selected.size} is already on this bill.');
+                    return;
+                  }
+                  setState(() {
+                    line.variantColor = selected.color;
+                    line.variantSize = selected.size;
+                    line.sets.text = '0';
+                    _validationTarget = null;
+                  });
+                },
               ),
+              Text(
+                'Open boxes: ${inventory.totalOpenBoxes}. '
+                'Sealed boxes: ${inventory.sealedBoxes}',
+                style: stockStyle,
+              ),
+              for (final open in inventory.openBoxes)
+                Text(
+                  'Open ${open.id.substring(0, 6)}: ${open.contents.where((c) => (c.remainingSets ?? 0) > 0).map((c) => '${c.color} ${c.size} × ${c.remainingSets}').join(', ')}',
+                  style: stockStyle,
+                ),
+            ],
+            const SizedBox(height: STTokens.space8),
+            _stepper(line.saleMode == 'loose' ? 'Sets' : 'Boxes', line.sets),
+          ] else ...[
+            _select<int>(
+              value: bangle.id,
+              label: 'Colour',
+              items: [
+                for (final variant in _colorVariants(line))
+                  DropdownMenuItem(
+                    value: variant.id!,
+                    child: Text(variant.color),
+                  ),
+              ],
+              onChanged: (id) => _selectColor(line, id),
+            ),
+            const SizedBox(height: STTokens.space8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: _stepper('Sets', line.sets)),
+                const SizedBox(width: STTokens.space8),
+                Expanded(child: _stepper('Boxes', line.boxes)),
+              ],
             ),
           ],
+          _validationFor(line),
+          _validationFor(line.sets),
+          const SizedBox(height: STTokens.space12),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Text.rich(TextSpan(children: [
+              const TextSpan(text: 'Line total ', style: stockStyle),
+              TextSpan(
+                  text: _formatAmount(line.total),
+                  style: const TextStyle(
+                    color: STTokens.primary,
+                    fontWeight: STTokens.boldWeight,
+                    fontSize: STTokens.stockTitleSize,
+                    fontFeatures: STTokens.numberFeatures,
+                  )),
+            ])),
+          ),
+          _validationFor(line.unitPrice),
+          if (inventory != null &&
+              inventory.configured &&
+              _lines.lastWhere((other) => other.bangle.id == bangle.id) == line)
+            TextButton.icon(
+              onPressed: () => _addLine(bangle, from: line),
+              icon: const Icon(Icons.add),
+              label: const Text('Add another colour / size'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _stepper(String label, TextEditingController controller) {
+    final value = int.tryParse(controller.text) ?? 0;
+    return STStepper(
+      label: label,
+      labelAbove: true,
+      value: value,
+      valueEditor: Semantics(
+        label: label,
+        child: TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: STTokens.ink,
+            fontWeight: STTokens.boldWeight,
+          ),
+          decoration: const InputDecoration(
+            filled: false,
+            isDense: true,
+            contentPadding: EdgeInsets.symmetric(vertical: STTokens.space8),
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: UnderlineInputBorder(
+              borderSide: BorderSide(color: STTokens.accent),
+            ),
+          ),
         ),
       ),
+      onMinus: () {
+        if (value > 0) controller.text = '${value - 1}';
+      },
+      onPlus: () => controller.text = '${value + 1}',
     );
   }
 
-  Widget _numberField({
-    required String label,
-    required TextEditingController controller,
-    bool integerOnly = false,
-  }) {
-    return TextField(
-      controller: controller,
-      keyboardType: integerOnly
-          ? TextInputType.number
-          : const TextInputType.numberWithOptions(decimal: true),
-      inputFormatters: integerOnly
-          ? [FilteringTextInputFormatter.digitsOnly]
-          : [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'))],
-      decoration: InputDecoration(
-        labelText: label,
-        filled: true,
-        fillColor: AppColors.surfaceWhite,
-      ),
-    );
-  }
+  Widget _priceField(
+    TextEditingController controller, {
+    String? label,
+    bool rupees = false,
+  }) =>
+      SizedBox(
+        height: STTokens.searchFieldHeight,
+        child: TextField(
+          controller: controller,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
+          ],
+          decoration: InputDecoration(
+            labelText: label,
+            hintText: '0',
+            prefixText: rupees ? '₹ ' : null,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: STTokens.space12),
+          ),
+        ),
+      );
 
-  Widget _totalCard(TextTheme textTheme) {
-    return Card(
-      color: AppColors.surfaceWhite,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: AppColors.beigeBorder, width: 0.6),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: _customerType == 'wholesaler'
-            ? Column(
-                children: [
-                  _summaryRow(
-                    'Subtotal',
-                    Text(
-                      _formatAmount(_subtotal),
-                      style: textTheme.titleMedium,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  _summaryRow(
-                    'Discount %',
-                    _summaryInput(_discountPercent),
-                  ),
-                  const SizedBox(height: 8),
-                  _summaryRow(
-                    'Paid',
-                    _summaryInput(_paidAmount),
-                  ),
-                  const Divider(height: 18),
-                  _summaryRow(
-                    'Due',
-                    Text(
-                      _formatAmount(_due),
-                      style: textTheme.titleMedium?.copyWith(
-                        color: AppColors.outOfStock,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              )
-            : Row(
-                children: [
-                  Text(
-                    'Total amount',
-                    style: textTheme.titleMedium?.copyWith(fontSize: 14),
-                  ),
-                  const Spacer(),
-                  Text(
-                    _formatAmount(_subtotal),
-                    style: textTheme.titleMedium?.copyWith(
-                      color: AppColors.darkGreen,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-      ),
-    );
-  }
-
-  Widget _summaryRow(String label, Widget value) => Row(
+  Widget _totalCard() {
+    const amountStyle = TextStyle(fontWeight: STTokens.boldWeight);
+    return STCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(child: Text(label)),
-          SizedBox(width: 128, child: value),
+          if (_customerType == 'retail') ...[
+            _summaryRow(
+                'Total', Text(_formatAmount(_subtotal), style: amountStyle)),
+            const SizedBox(height: STTokens.space8),
+            _paymentModeRow(),
+            const SizedBox(height: STTokens.space8),
+            const Text('Create bill only after receiving full payment.',
+                style: TextStyle(color: STTokens.inkSoft)),
+          ] else ...[
+            _summaryRow(
+                'Subtotal', Text(_formatAmount(_subtotal), style: amountStyle)),
+            const SizedBox(height: STTokens.space8),
+            _summaryRow(
+                'Discount %',
+                SizedBox(
+                  width: 110,
+                  child: Semantics(
+                    label: 'Discount %',
+                    child: _priceField(_discountPercent),
+                  ),
+                )),
+            _validationFor(_discountPercent),
+            const SizedBox(height: STTokens.space8),
+            _summaryRow(
+                'Paid',
+                SizedBox(
+                  width: 110,
+                  child: Semantics(
+                    label: 'Paid',
+                    child: _priceField(_paidAmount, rupees: true),
+                  ),
+                )),
+            _validationFor(_paidAmount),
+            const SizedBox(height: STTokens.space8),
+            _paymentModeRow(),
+            const Divider(height: 18),
+            _summaryRow(
+              'Due',
+              Text(
+                _formatAmount(_due),
+                style: const TextStyle(
+                  color: STTokens.danger,
+                  fontSize: 22,
+                  fontFeatures: STTokens.numberFeatures,
+                  fontWeight: STTokens.boldWeight,
+                ),
+              ),
+              labelStyle: amountStyle,
+            ),
+          ],
         ],
-      );
+      ),
+    );
+  }
 
-  Widget _summaryInput(TextEditingController controller) => TextField(
-        controller: controller,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        inputFormatters: [
-          FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
-        ],
-        decoration: const InputDecoration(
-          hintText: '0',
-          filled: true,
-          isDense: true,
-          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+  Widget _variantSummary() {
+    var sets = 0;
+    var boxes = 0;
+    final breakdown = <String>[];
+    for (final line in _lines) {
+      final setCount = int.tryParse(line.sets.text) ?? 0;
+      final boxCount = int.tryParse(line.boxes.text) ?? 0;
+      final wholeBox = line.boxInventory != null && line.saleMode == 'box';
+      sets += wholeBox ? 0 : setCount;
+      boxes += wholeBox ? setCount : boxCount;
+      if (setCount + boxCount == 0) continue;
+      final variant = line.boxInventory == null
+          ? '${line.bangle.color} · ${line.bangle.size}'
+          : wholeBox
+              ? 'Assorted box'
+              : '${line.variantColor ?? ''} · ${line.variantSize ?? ''}';
+      breakdown.add(
+          '$variant · ${wholeBox ? '$setCount boxes' : '$setCount sets, $boxCount boxes'} · ${_formatAmount(line.total)}');
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: STTokens.space12),
+      child: STCard(
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('$sets sets · $boxes boxes',
+            style: const TextStyle(fontWeight: STTokens.boldWeight)),
+        for (final entry in breakdown)
+          Text(entry, style: const TextStyle(color: STTokens.inkSoft)),
+        Text('Bill total ${_formatAmount(_total)}'),
+      ])),
+    );
+  }
+
+  Widget _paymentModeRow() => _summaryRow(
+      'Payment mode',
+      SizedBox(
+        width: 110,
+        child: _select<String>(
+          value: _paymentMode,
+          items: const [
+            DropdownMenuItem(value: 'cash', child: Text('Cash')),
+            DropdownMenuItem(value: 'online', child: Text('Online')),
+          ],
+          onChanged: (value) {
+            if (value != null) setState(() => _paymentMode = value);
+          },
         ),
-      );
+      ));
 
-  Widget _fieldLabel(String text, TextTheme textTheme) => Text(
-        text,
-        style: textTheme.bodySmall?.copyWith(color: AppColors.darkGreen),
+  Widget _summaryRow(String label, Widget value, {TextStyle? labelStyle}) =>
+      Row(
+        children: [
+          Expanded(child: Text(label, style: labelStyle)),
+          Flexible(
+              flex: 2,
+              child: Align(alignment: Alignment.centerRight, child: value)),
+        ],
       );
 
   double _roundCurrency(double value) => (value * 100).round() / 100;
 
-  String _formatAmount(double value) => '₹ ${value.toStringAsFixed(2)}';
+  String _formatAmount(double value) => formatIndianMoney(value);
 }
 
 class _BillLine {
@@ -887,11 +1266,18 @@ class _BillLine {
 
   String? selectedVariantKey(BoxInventory inventory) {
     if (variantColor != null && variantSize != null) {
-      return '$variantColor|$variantSize';
+      if (inventory.variants
+          .any((v) => v.color == variantColor && v.size == variantSize)) {
+        return '$variantColor|$variantSize';
+      }
+      return null;
     }
-    if (inventory.variants.isEmpty) return null;
-    variantColor = inventory.variants.first.color;
-    variantSize = inventory.variants.first.size;
+    final available = inventory.variants
+        .where((variant) => inventory.availableFor(variant) > 0)
+        .firstOrNull;
+    if (available == null) return null;
+    variantColor = available.color;
+    variantSize = available.size;
     return '$variantColor|$variantSize';
   }
 
@@ -944,10 +1330,12 @@ class _NewCustomerDialogState extends State<_NewCustomerDialog> {
   Widget build(BuildContext context) {
     final isWholesaler = widget.customerType == 'wholesaler';
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       title: Text('Add ${widget.customerLabel.toLowerCase()}'),
       content: Form(
         key: _formKey,
         child: SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [

@@ -2,7 +2,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../constants.dart';
 import '../models/box_inventory.dart';
 import '../utils/custom_options.dart';
 import 'color_dot.dart';
@@ -28,7 +27,8 @@ class BoxContentsController extends ChangeNotifier {
   /// Colour shown on the item card: the colour itself if every set shares it.
   String get coverColor {
     final first = rows.first.color;
-    final same = rows.every((r) => r.color.toLowerCase() == first.toLowerCase());
+    final same =
+        rows.every((r) => r.color.toLowerCase() == first.toLowerCase());
     return same ? first : 'Multicolour';
   }
 
@@ -39,7 +39,8 @@ class BoxContentsController extends ChangeNotifier {
 
   List<BoxVariant> toVariants() => [
         for (final r in rows)
-          BoxVariant(color: r.color.trim(), size: r.size.trim(), setsPerBox: r.sets),
+          BoxVariant(
+              color: r.color.trim(), size: r.size.trim(), setsPerBox: r.sets),
       ];
 
   String? validate({bool needBoxes = true}) {
@@ -127,8 +128,8 @@ class BoxContentsEditor extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('Each box has ${controller.setsPerBox} sets',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                          color: scheme.onPrimaryContainer)),
+                      style: theme.textTheme.titleSmall
+                          ?.copyWith(color: scheme.onPrimaryContainer)),
                   const SizedBox(height: 4),
                   Text(
                     controller.rows
@@ -239,7 +240,8 @@ class BoxContentsEditor extends StatelessWidget {
         if (value == _other) {
           final custom = await _askValue(context, isColor: isColor);
           if (custom == null) return;
-          controller.change(() => isColor ? row.color = custom : row.size = custom);
+          controller
+              .change(() => isColor ? row.color = custom : row.size = custom);
           return;
         }
         controller.change(() => isColor ? row.color = value : row.size = value);
@@ -290,13 +292,12 @@ class _CountField extends StatefulWidget {
     required this.value,
     required this.onChanged,
     this.min = 0,
-    this.max = 99999,
   });
 
   final String label;
   final int value;
   final int min;
-  final int max;
+  static const _max = 99999;
   final ValueChanged<int> onChanged;
 
   @override
@@ -332,7 +333,7 @@ class _CountFieldState extends State<_CountField> {
   }
 
   void _set(int v) {
-    final n = v.clamp(widget.min, widget.max);
+    final n = v.clamp(widget.min, _CountField._max);
     _c.text = '$n';
     widget.onChanged(n);
   }
@@ -348,8 +349,9 @@ class _CountFieldState extends State<_CountField> {
           children: [
             IconButton.filledTonal(
               tooltip: 'Decrease',
-              onPressed:
-                  widget.value > widget.min ? () => _set(widget.value - 1) : null,
+              onPressed: widget.value > widget.min
+                  ? () => _set(widget.value - 1)
+                  : null,
               icon: const Icon(Icons.remove),
             ),
             const SizedBox(width: 8),
@@ -362,7 +364,9 @@ class _CountFieldState extends State<_CountField> {
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 onChanged: (t) {
                   final n = int.tryParse(t);
-                  if (n != null) widget.onChanged(n.clamp(widget.min, widget.max));
+                  if (n != null) {
+                    widget.onChanged(n.clamp(widget.min, _CountField._max));
+                  }
                 },
               ),
             ),

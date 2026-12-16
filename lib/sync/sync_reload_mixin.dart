@@ -1,4 +1,7 @@
-import 'package:flutter/material.dart';
+import '../design/st_tokens.dart';
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
 
 import 'sync_service.dart';
 
@@ -9,15 +12,30 @@ import 'sync_service.dart';
 mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
   bool _syncing = false;
 
+  Set<String> get syncTables => const {'bangles', 'box_inventory'};
+
   bool get syncing => _syncing;
+
+  Future<void> refreshLocalThenSync(Future<void> Function() reload) async {
+    try {
+      await reload();
+      if (mounted && !_syncing) {
+        unawaited(syncAndReload(reload, localAlreadyLoaded: true));
+      }
+    } catch (error) {
+      snack('Could not refresh: $error', error: true);
+    }
+  }
 
   void snack(String msg, {bool error = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         content: Text(msg),
-        backgroundColor: error ? const Color(0xFFB3261E) : const Color(0xFF0F4D3A),
+        backgroundColor: error ? STTokens.danger : STTokens.primary,
         duration: const Duration(seconds: 5),
       ));
   }
@@ -26,11 +44,20 @@ mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
   /// screen's data from the local DB. Shows a SnackBar on success or failure.
   /// Overlapping syncs are blocked by [SyncService.instance.sync] itself
   /// (it returns a busy result if a sync is already running).
-  Future<void> syncAndReload(Future<void> Function() reload) async {
+  Future<void> syncAndReload(
+    Future<void> Function() reload, {
+    bool waitForCurrent = false,
+    bool localAlreadyLoaded = false,
+  }) async {
+    var needsReload = true;
     setState(() => _syncing = true);
     try {
-      final result = await SyncService.instance.sync();
-      if (result.isOk) {
+      final result =
+          await SyncService.instance.sync(waitForCurrent: waitForCurrent);
+      needsReload = !localAlreadyLoaded ||
+          !result.isOk ||
+          result.changedTables.any(syncTables.contains);
+      if (result.isOk && result.warnings.isEmpty) {
         snack('Sync complete');
       } else {
         snack(result.message, error: true);
@@ -38,8 +65,13 @@ mixin SyncAndReloadMixin<T extends StatefulWidget> on State<T> {
     } catch (e) {
       snack('Sync failed: $e', error: true);
     } finally {
-      if (mounted) setState(() => _syncing = false);
-      await reload();
+      try {
+        if (mounted && needsReload) await reload();
+      } catch (error) {
+        snack('Could not refresh: $error', error: true);
+      } finally {
+        if (mounted) setState(() => _syncing = false);
+      }
     }
   }
 }

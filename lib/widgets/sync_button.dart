@@ -1,11 +1,14 @@
-import 'package:flutter/material.dart';
+import '../design/st_tokens.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../sync/sync_service.dart';
 
 class SyncButton extends StatefulWidget {
-  const SyncButton({super.key, this.color, this.onDone, this.busy = false});
+  const SyncButton(
+      {super.key, this.color, this.onDone, this.onSync, this.busy = false});
 
   final Color? color;
+  final VoidCallback? onSync;
 
   /// Reload the stock list after a sync (same function pull-to-refresh uses).
   final Future<void> Function()? onDone;
@@ -26,8 +29,7 @@ class _SyncButtonState extends State<SyncButton> {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         content: Text(msg),
-        backgroundColor:
-            error ? const Color(0xFFB3261E) : const Color(0xFF0F4D3A),
+        backgroundColor: error ? STTokens.danger : STTokens.primary,
         duration: const Duration(seconds: 5),
       ));
   }
@@ -62,16 +64,17 @@ class _SyncButtonState extends State<SyncButton> {
   @override
   Widget build(BuildContext context) {
     final effectiveBusy = _busy || widget.busy;
-    final iconColor = widget.color ?? Theme.of(context).iconTheme.color ?? Colors.white;
+    final iconColor =
+        widget.color ?? IconTheme.of(context).color ?? STTokens.primary;
     return IconButton(
       tooltip: 'Sync now',
-      onPressed: effectiveBusy ? null : _run,
+      onPressed: effectiveBusy ? null : widget.onSync ?? _run,
       icon: effectiveBusy
           ? SizedBox(
               width: 20,
               height: 20,
-              child: CircularProgressIndicator(
-                  strokeWidth: 2, color: iconColor),
+              child:
+                  CircularProgressIndicator(strokeWidth: 2, color: iconColor),
             )
           : Icon(Icons.sync, color: iconColor),
     );

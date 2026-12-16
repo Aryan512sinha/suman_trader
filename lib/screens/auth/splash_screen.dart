@@ -1,9 +1,10 @@
+import '../../design/st_tokens.dart';
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'login_screen.dart';
-import '../../theme/app_theme.dart';
+import '../../design/st_theme.dart';
 import '../../widgets/st_logo.dart';
 
 /// Splash screen: brand gradient, ST emblem, serif title, auto-navigates to Login after ~2s.
@@ -41,7 +42,7 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   Widget build(BuildContext context) {
     return Theme(
-      data: AppTheme.light,
+      data: STTheme.light,
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.light,
         child: Scaffold(
@@ -50,19 +51,19 @@ class _SplashScreenState extends State<SplashScreen> {
               gradient: RadialGradient(
                 center: Alignment.center,
                 radius: 0.9,
-                colors: [AppColors.darkGreen, AppColors.darkGreenDark],
+                colors: [STTokens.primary, STTokens.primaryDark],
               ),
             ),
             child: Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const StLogo(size: 130, color: AppColors.gold),
+                  const StLogo(size: 130, color: STTokens.accentOnDark),
                   const SizedBox(height: 24),
                   Text(
                     'SUMAN TRADERS',
                     style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          color: AppColors.gold,
+                          color: STTokens.accentOnDark,
                           letterSpacing: 1.6,
                         ),
                   ),
@@ -70,7 +71,7 @@ class _SplashScreenState extends State<SplashScreen> {
                   Text(
                     'BANGLES \u00b7 WHOLESALE & RETAIL',
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          color: AppColors.gold.withValues(alpha: 0.85),
+                          color: STTokens.accentOnDark.withValues(alpha: 0.85),
                           letterSpacing: 1.0,
                         ),
                   ),

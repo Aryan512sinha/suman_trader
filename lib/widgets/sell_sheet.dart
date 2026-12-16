@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../design/st_tokens.dart';
+import '../design/st_widgets.dart';
 import '../db/db_helper.dart';
 import '../models/bangle.dart';
 import 'bangle_image.dart';
@@ -38,6 +40,7 @@ Future<int?> commitSale({
 Future<StockSale?> showSellSheet(BuildContext context, Bangle bangle) {
   return showModalBottomSheet<StockSale>(
     context: context,
+    sheetAnimationStyle: STTokens.sheetMotion(context),
     isScrollControlled: true,
     useSafeArea: true,
     builder: (_) => SellSheet(bangle: bangle),
@@ -161,7 +164,9 @@ class _SellSheetState extends State<SellSheet> {
                         path: widget.bangle.imagePath,
                         remotePath: widget.bangle.imageRemotePath,
                         bangleId: widget.bangle.id,
+                        width: 64,
                         height: 64,
+                        thumbnail: true,
                         borderRadius: BorderRadius.circular(12),
                         semanticLabel: '${widget.bangle.color} bangle photo',
                       ),
@@ -191,7 +196,7 @@ class _SellSheetState extends State<SellSheet> {
                     ],
                   ),
                   const SizedBox(height: 24),
-                  Text('Quantity to sell', style: theme.textTheme.titleMedium),
+                  const STSectionLabel('Quantity to sell'),
                   const SizedBox(height: 12),
                   Row(
                     children: [

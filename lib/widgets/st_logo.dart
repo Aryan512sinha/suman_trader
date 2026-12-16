@@ -1,3 +1,4 @@
+import '../design/st_tokens.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Winged "ST" emblem extracted from the Suman Traders design PDF
@@ -6,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 ///
 /// [color] is kept for call-site compatibility; the artwork is already gold.
 class StLogo extends StatelessWidget {
-  const StLogo({super.key, this.size = 120, this.color = const Color(0xFFC9A24B)});
+  const StLogo({super.key, this.size = 120, this.color = STTokens.accent});
 
   final double size;
   final Color color;
