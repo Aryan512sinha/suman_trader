@@ -459,12 +459,15 @@ void main() {
     expect(initial.warnings.single, contains('bill_items'));
     expect((await db.query('sync_state')).map((row) => row['table_name']),
         unorderedEquals(['wholesalers', 'bills', 'payments']));
-    await db.insert('bangles', {'remote_id': 'g'});
+    rows['bangles'] = [
+      {'id': 'g', 'deleted_at': paid},
+    ];
     final imported = SyncResult();
     await service.pullBillingTables(client, db, imported);
     expect(imported.errors, isEmpty);
     expect(imported.warnings, isEmpty);
     expect(await db.query('local_bill_items'), hasLength(1));
+    expect((await db.query('bangles')).single['is_deleted'], 1);
     final bills = await db.query('local_bills');
     final billId = bills.single['id'] as int;
     final wholesalers = await db.query('wholesalers');

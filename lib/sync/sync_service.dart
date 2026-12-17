@@ -64,7 +64,9 @@ class SyncResult {
     final extra = notices.isEmpty ? '' : ' ${notices.join(' ')}';
     switch (status) {
       case SyncStatus.ok:
-        final warn = warnings.isEmpty ? '' : ' ${warnings.join(' ')}';
+        final warn = warnings.isEmpty
+            ? ''
+            : ' ${warnings.length} billing records could not sync yet.';
         final wait = pending > 0 ? ' ($pending waiting)' : '';
         return 'Synced: $sent sent, $received received.$wait$warn$extra';
       case SyncStatus.offline:
@@ -1050,6 +1052,10 @@ class SyncService {
           where: 'id = ?',
           whereArgs: [sale['id']],
         );
+        debugPrint(
+          '[sync] box sale ${sale['operation_id']} for stock '
+          '${sale['bangle_remote_id']} failed: ${_describe(error)}',
+        );
         rethrow;
       }
     }
@@ -1285,7 +1291,12 @@ class SyncService {
     for (final (table, apply) in [
       ('wholesalers', _pullBillingWholesalers),
       ('bills', _pullBillingBills),
-      ('bill_items', _pullBillingItems),
+      (
+        'bill_items',
+        (DatabaseExecutor db, List<Map<String, dynamic>> rows,
+                SyncResult result) =>
+            _pullBillingItems(client, db, rows, result)
+      ),
       ('payments', _pullBillingPayments),
     ]) {
       final before = result.received;
@@ -1590,6 +1601,7 @@ class SyncService {
   }
 
   Future<void> _pullBillingItems(
+    SupabaseClient client,
     DatabaseExecutor db,
     List<Map<String, dynamic>> rows,
     SyncResult result,
@@ -1615,9 +1627,28 @@ class SyncService {
           whereArgs: [row['bangle_id']],
           limit: 1,
         );
-        if (bangleRows.isEmpty) {
-          _billingDeferred(result, 'bill_items', row['id'], 'its bangle');
-          continue;
+        int bangleId;
+        if (bangleRows.isNotEmpty) {
+          bangleId = bangleRows.single['id'] as int;
+        } else {
+          final remoteBangleId = row['bangle_id'] as String?;
+          final archived = remoteBangleId == null
+              ? null
+              : await client
+                  .from('bangles')
+                  .select('id,deleted_at')
+                  .eq('id', remoteBangleId)
+                  .maybeSingle();
+          if (archived == null || archived['deleted_at'] == null) {
+            _billingDeferred(result, 'bill_items', row['id'], 'its bangle');
+            continue;
+          }
+          // An archived stock item can still be referenced by a historical bill.
+          bangleId = await db.insert('bangles', {
+            'remote_id': remoteBangleId,
+            'is_deleted': 1,
+            'is_dirty': 0,
+          });
         }
         final existing = await db.query(
           'local_bill_items',
@@ -1635,7 +1666,7 @@ class SyncService {
         final values = <String, Object?>{
           'remote_id': remoteId,
           'bill_id': bills.single['id'],
-          'bangle_id': bangleRows.single['id'],
+          'bangle_id': bangleId,
           'description': row['type'] as String? ?? '',
           'color': row['colour'] as String? ?? '',
           'size': row['size'] as String? ?? '',
