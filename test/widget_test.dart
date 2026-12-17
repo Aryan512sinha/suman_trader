@@ -581,7 +581,13 @@ void main() {
           MaterialApp(theme: STTheme.light, home: const AdminHomeScreen()));
     });
     await flushData();
-    for (final tab in ['Bill', 'Wholesalers', 'Income', 'Inventory']) {
+    for (final tab in [
+      'Bill',
+      'Wholesalers',
+      'Purchases',
+      'Income',
+      'Inventory'
+    ]) {
       await tester.runAsync(() async {
         await tester.tap(find.descendant(
             of: find.byType(STBottomNav), matching: find.text(tab)));

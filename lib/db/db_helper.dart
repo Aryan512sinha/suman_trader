@@ -30,7 +30,7 @@ class DbHelper {
   Future<Database> _openDatabase() async {
     return openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 24,
+      version: 25,
       onOpen: (d) async {
         await d.execute(
           'CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, delta_sets INTEGER NOT NULL DEFAULT 0, delta_boxes INTEGER NOT NULL DEFAULT 0, created_at INTEGER, attempts INTEGER DEFAULT 0)',
@@ -64,6 +64,7 @@ class DbHelper {
         await _createBoxSaleOutbox(d);
         await _createBoxCorrectionOutbox(d);
         await _createWholesalersAndPaymentsTables(d);
+        await _createSupplierPurchaseTables(d);
         await _upgradeBillingSchema(d);
         await _upgradeBillingSync(d);
         await _upgradeLedgerQueries(d);
@@ -234,13 +235,16 @@ class DbHelper {
         }
         if (oldVersion < 22) await _createBoxCorrectionOutbox(d);
         if (oldVersion < 24) {
-          await _addColumnIfMissing(d, 'local_bills', 'transportation_charge', 'REAL NOT NULL DEFAULT 0');
-          await _addColumnIfMissing(d, 'local_bills', 'packing_charge', 'REAL NOT NULL DEFAULT 0');
+          await _addColumnIfMissing(d, 'local_bills', 'transportation_charge',
+              'REAL NOT NULL DEFAULT 0');
+          await _addColumnIfMissing(
+              d, 'local_bills', 'packing_charge', 'REAL NOT NULL DEFAULT 0');
         }
         if (oldVersion < 23) {
           await _addColumnIfMissing(
               d, 'box_inventory', 'is_bundle', 'INTEGER NOT NULL DEFAULT 0');
         }
+        if (oldVersion < 25) await _createSupplierPurchaseTables(d);
       },
     );
   }
@@ -372,6 +376,45 @@ class DbHelper {
         is_dirty INTEGER DEFAULT 1,
         deleted_at INTEGER
       )''');
+  }
+
+  static Future<void> _createSupplierPurchaseTables(DatabaseExecutor d) async {
+    await d.execute('''
+      CREATE TABLE IF NOT EXISTS supplier_purchases(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        remote_id TEXT UNIQUE,
+        firm_name TEXT NOT NULL,
+        location TEXT,
+        phone TEXT,
+        bangle_description TEXT NOT NULL,
+        quantity INTEGER NOT NULL CHECK(quantity > 0),
+        total_amount REAL NOT NULL CHECK(total_amount > 0),
+        delivered_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER,
+        is_dirty INTEGER NOT NULL DEFAULT 1,
+        deleted_at INTEGER
+      )''');
+    await d.execute('''
+      CREATE TABLE IF NOT EXISTS supplier_purchase_payments(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        remote_id TEXT UNIQUE,
+        supplier_purchase_id INTEGER NOT NULL,
+        amount REAL NOT NULL CHECK(amount > 0),
+        mode TEXT NOT NULL CHECK(mode IN ('cash', 'online')),
+        paid_on INTEGER NOT NULL,
+        note TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER,
+        is_dirty INTEGER NOT NULL DEFAULT 1,
+        deleted_at INTEGER
+      )''');
+    await d.execute(
+        'CREATE INDEX IF NOT EXISTS idx_supplier_purchases_updated ON supplier_purchases(updated_at)');
+    await d.execute(
+        'CREATE INDEX IF NOT EXISTS idx_supplier_purchase_payments_parent ON supplier_purchase_payments(supplier_purchase_id)');
+    await d.execute(
+        'CREATE INDEX IF NOT EXISTS idx_supplier_purchase_payments_updated ON supplier_purchase_payments(updated_at)');
   }
 
   static Future<void> _upgradeBillingSchema(DatabaseExecutor d) async {
@@ -1656,9 +1699,12 @@ class DbHelper {
     if (customerType != 'wholesaler' && customerType != 'retail') {
       throw ArgumentError.value(customerType, 'customerType');
     }
-    if (!transportationCharge.isFinite || transportationCharge < 0 ||
-        !packingCharge.isFinite || packingCharge < 0 ||
-        (customerType == 'retail' && (transportationCharge != 0 || packingCharge != 0))) {
+    if (!transportationCharge.isFinite ||
+        transportationCharge < 0 ||
+        !packingCharge.isFinite ||
+        packingCharge < 0 ||
+        (customerType == 'retail' &&
+            (transportationCharge != 0 || packingCharge != 0))) {
       throw ArgumentError('Invalid bill charges.');
     }
     if (!discountPercent.isFinite ||

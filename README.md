@@ -9,7 +9,7 @@ A Flutter app for managing wholesale and retail bangle stock, billing, and payme
 - **Photo matching.** Both roles can take a photo or pick one from the gallery. The bundled TensorFlow Lite model ranks the closest matches and displays their scores. Stock cards use thumbnails and support full-screen zoom. **Sell** on an admin stock card opens a new bill.
 - **Box inventory.** A standard box recipe specifies how many sets of each colour and size it contains. Staff can also add a 20-box bundle with one colour and a size mix; each bundle repeats that mix. Admins can sell a whole bundle or single boxes from an opened bundle, with remaining sizes visible in inventory.
 - **Billing.** Admins can create wholesaler and retailer bills with multiple items and choose matching stock variants. Wholesale billing includes discount, paid, and due amounts. Saving a bill records it and deducts stock in a single SQLite transaction. The PDF preview opens after the local save and supports printing and sharing.
-- **Wholesalers and Income.** Admins can record opening dues, expected payment dates, and cash or online payments. Outstanding balances include opening dues, billed amounts, and receipts. Income shows cash and online receipts by day, month, or year using Kolkata calendar dates.
+- **Wholesalers, Purchases, and Income.** Admins can record customer opening dues and payments, and separately track bangle purchases from suppliers, including firm contact details, manually entered descriptions and quantities, delivery dates, totals, and installment payments. Income shows cash and online customer receipts by day, month, or year using Kolkata calendar dates.
 - **Navigation.** Admin tabs load on first visit and preserve their state while switching. Android uses short page and tab transitions and respects the system's reduced-motion setting.
 
 ## Getting started
@@ -52,20 +52,21 @@ The base SQL, row-level security policies, and RPCs are in [supabase/schema.sql]
 10. [Staff profile permissions](supabase/migrations/20261213165007_manage_staff_profiles.sql)
 11. [Allow staff box corrections](supabase/migrations/20261216_staff_box_corrections.sql)
 12. [Support 20-box bundle inventory and sales](supabase/migrations/20261217132000_bundle_inventory.sql)
+13. [Supplier purchases and payment ledger](supabase/migrations/20261217160000_supplier_purchase_ledger.sql)
 
 Supabase Auth maps usernames to `username@sumantraders.app`. The corresponding `public.profiles` row uses the Auth user's UUID as its `id` and has the `admin` or `staff` role. Once an admin can sign in, use **Settings → Staff accounts** to create staff through the deployed `manage-staff` Edge Function.
 
 ## Local data and sync
 
-- SQLite stores data in `bangles.db`. The app upgrades the schema to version **23** automatically on launch. The upgrade adds a bundle marker to local box inventory; bundle quantities and sales use the existing inventory and outbox flows.
-- Stock and billing edits are marked dirty locally. Stock sales use local outbox tables. The sync button starts cloud sync, and pull-to-refresh shows local data first while sync runs in the background. Admin billing sync pushes and pulls wholesalers, bills, bill items, and payments in dependency order and preserves pending local edits.
+- SQLite stores data in `bangles.db`. The app upgrades the schema to version **25** automatically on launch. The upgrade adds bundle inventory and supplier-purchase/payment ledger tables.
+- Stock, billing, and supplier-purchase edits are marked dirty locally. Stock sales use local outbox tables. The sync button starts cloud sync, and pull-to-refresh shows local data first while sync runs in the background. Admin billing sync pushes and pulls related records in dependency order and preserves pending local edits.
 - Bangles and billing pull incrementally. Box inventory uses a paginated full pull and skips writes for matching local rows. Stock photos download on demand and are cached on the device.
 
 ## Code layout
 
 | Path | Contents |
 | --- | --- |
-| `lib/screens/` | Admin inventory, billing, wholesalers, Income, staff stock, and sign-in |
+| `lib/screens/` | Admin inventory, billing, wholesalers, purchases, Income, staff stock, and sign-in |
 | `lib/design/`, `lib/theme/` | Material 3 theme, components, and navigation transitions |
 | `lib/db/`, `lib/sync/` | SQLite migrations, stock and billing transactions, Supabase sync |
 | `lib/services/` | Authentication, photo matching, billing calculations, PDF receipts |

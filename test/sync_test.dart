@@ -20,6 +20,10 @@ void main() {
   bool failUpsert = false;
   bool returnEmptyParents = false;
   Map<String, dynamic>? latestBoxPayload;
+  Map<String, dynamic>? latestPurchasePayload;
+  Map<String, dynamic>? latestPurchasePaymentPayload;
+  List<Map<String, dynamic>> remotePurchases = [];
+  List<Map<String, dynamic>> remotePurchasePayments = [];
 
   Future<void> createTables(Database db) async {
     await db.execute('''
@@ -74,12 +78,55 @@ void main() {
         created_at INTEGER NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0
       )''');
+    await db.execute('''
+        CREATE TABLE wholesalers(
+          id INTEGER PRIMARY KEY, remote_id TEXT, is_dirty INTEGER,
+          name TEXT, firm_name TEXT, gst_no TEXT, phone TEXT, address TEXT,
+          expected_pay_date INTEGER, opening_due REAL, created_at INTEGER,
+          updated_at INTEGER, deleted_at INTEGER
+        )
+      ''');
+    await db.execute(
+        'CREATE TABLE local_bills(id INTEGER PRIMARY KEY, is_dirty INTEGER)');
+    await db.execute(
+        'CREATE TABLE local_bill_items(id INTEGER PRIMARY KEY, is_dirty INTEGER)');
+    await db.execute('''
+        CREATE TABLE payments(
+          id INTEGER PRIMARY KEY, remote_id TEXT, is_dirty INTEGER,
+          wholesaler_id INTEGER, bill_id INTEGER, amount REAL, mode TEXT,
+          paid_on INTEGER, note TEXT, created_at INTEGER, updated_at INTEGER,
+          deleted_at INTEGER, is_backfilled INTEGER
+        )
+      ''');
+    await db.execute('''
+        CREATE TABLE supplier_purchases(
+          id INTEGER PRIMARY KEY, remote_id TEXT, firm_name TEXT, location TEXT,
+          phone TEXT, bangle_description TEXT, quantity INTEGER,
+          total_amount REAL, delivered_at INTEGER, created_at INTEGER,
+          updated_at INTEGER, is_dirty INTEGER, deleted_at INTEGER
+        )
+      ''');
+    await db.execute('''
+        CREATE TABLE supplier_purchase_payments(
+          id INTEGER PRIMARY KEY, remote_id TEXT, supplier_purchase_id INTEGER,
+          amount REAL, mode TEXT, paid_on INTEGER, note TEXT, created_at INTEGER,
+          updated_at INTEGER, is_dirty INTEGER, deleted_at INTEGER
+        )
+      ''');
+    await db.execute(
+        'CREATE TABLE sync_state(table_name TEXT PRIMARY KEY, last_synced_at INTEGER)');
+    await db
+        .execute('CREATE TABLE receipt_repairs(bill_id INTEGER PRIMARY KEY)');
   }
 
   setUp(() async {
     failUpsert = false;
     returnEmptyParents = false;
     latestBoxPayload = null;
+    latestPurchasePayload = null;
+    latestPurchasePaymentPayload = null;
+    remotePurchases = [];
+    remotePurchasePayments = [];
     db = await databaseFactory.openDatabase(':memory:');
     await createTables(db);
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -122,6 +169,39 @@ void main() {
           ])));
           await req.response.close();
         }
+      } else if (path.contains('supplier_purchases') && req.method == 'GET') {
+        req.response.add(utf8.encode(jsonEncode([
+          if (query.contains('select=id') && latestPurchasePayload != null)
+            {'id': latestPurchasePayload!['id']}
+          else
+            ...remotePurchases
+        ])));
+        await req.response.close();
+      } else if (path.contains('supplier_purchase_payments') &&
+          req.method == 'GET') {
+        req.response.add(utf8.encode(jsonEncode(remotePurchasePayments)));
+        await req.response.close();
+      } else if (path.contains('supplier_purchases') && req.method == 'POST') {
+        latestPurchasePayload = jsonDecode(await utf8.decoder.bind(req).join())
+            as Map<String, dynamic>;
+        req.response.statusCode = HttpStatus.noContent;
+        await req.response.close();
+      } else if (path.contains('supplier_purchase_payments') &&
+          req.method == 'POST') {
+        latestPurchasePaymentPayload =
+            jsonDecode(await utf8.decoder.bind(req).join())
+                as Map<String, dynamic>;
+        req.response.statusCode = HttpStatus.noContent;
+        await req.response.close();
+      } else if (req.method == 'GET' &&
+          [
+            'wholesalers',
+            'bills',
+            'bill_items',
+            'payments',
+          ].any(path.contains)) {
+        req.response.add(utf8.encode(jsonEncode([])));
+        await req.response.close();
       } else {
         req.response.statusCode = 404;
         await req.response.close();
@@ -444,6 +524,7 @@ void main() {
       'is_dirty': 0,
       'updated_at': now,
     });
+
     await db.insert('box_inventory', {
       'id': 'bundle-stock',
       'bangle_id': 1,
@@ -476,6 +557,101 @@ void main() {
     expect(latestBoxPayload?['is_bundle'], isTrue);
     expect(latestBoxPayload?['recipe'], hasLength(2));
     expect(latestBoxPayload?['recipe'][0]['boxes_per_bundle'], 5);
+  });
+
+  test('supplier purchases and payments sync with their parent reference',
+      () async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final purchaseId = await db.insert('supplier_purchases', {
+      'firm_name': 'Test Firm',
+      'location': 'Jaipur',
+      'phone': '9876543210',
+      'bangle_description': 'Blue code B12',
+      'quantity': 20,
+      'total_amount': 5000,
+      'delivered_at': now,
+      'created_at': now,
+      'updated_at': now,
+      'is_dirty': 1,
+    });
+    final paymentId = await db.insert('supplier_purchase_payments', {
+      'supplier_purchase_id': purchaseId,
+      'amount': 1000,
+      'mode': 'online',
+      'paid_on': now,
+      'created_at': now,
+      'updated_at': now,
+      'is_dirty': 1,
+    });
+
+    final result = SyncResult();
+    await SyncService.instance.pushBillingTables(client, db, result);
+
+    expect(result.errors, isEmpty);
+    expect(latestPurchasePayload?['firm_name'], 'Test Firm');
+    expect(latestPurchasePayload?['quantity'], 20);
+    expect(latestPurchasePaymentPayload?['supplier_purchase_id'],
+        latestPurchasePayload?['id']);
+    expect(latestPurchasePaymentPayload?['amount'], 1000);
+    expect(
+        (await db.query('supplier_purchases',
+                where: 'id = ?', whereArgs: [purchaseId]))
+            .single['is_dirty'],
+        0);
+    expect(
+        (await db.query('supplier_purchase_payments',
+                where: 'id = ?', whereArgs: [paymentId]))
+            .single['is_dirty'],
+        0);
+  });
+
+  test('pull imports supplier purchases before their payment records',
+      () async {
+    final createdAt = DateTime.utc(2026, 12, 1).toIso8601String();
+    final updatedAt = DateTime.utc(2026, 12, 17).toIso8601String();
+    remotePurchases = [
+      {
+        'id': 'purchase-cloud-1',
+        'firm_name': 'Cloud Supplier',
+        'location': 'Surat',
+        'phone': '9876543210',
+        'bangle_description': 'Green code G9',
+        'quantity': 18,
+        'total_amount': 1800,
+        'delivered_at': '2026-12-10',
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+        'deleted_at': null,
+      },
+    ];
+    remotePurchasePayments = [
+      {
+        'id': 'purchase-payment-cloud-1',
+        'supplier_purchase_id': 'purchase-cloud-1',
+        'amount': 500,
+        'mode': 'cash',
+        'paid_on': updatedAt,
+        'note': null,
+        'created_at': updatedAt,
+        'updated_at': updatedAt,
+        'deleted_at': null,
+      },
+    ];
+
+    final result = SyncResult();
+    await SyncService.instance.pullBillingTables(client, db, result);
+
+    expect(result.errors, isEmpty);
+    expect(result.changedTables,
+        containsAll(['supplier_purchases', 'supplier_purchase_payments']));
+    final purchase = (await db.query('supplier_purchases')).single;
+    expect(purchase['firm_name'], 'Cloud Supplier');
+    expect(purchase['quantity'], 18);
+    expect(purchase['is_dirty'], 0);
+    final payment = (await db.query('supplier_purchase_payments')).single;
+    expect(payment['supplier_purchase_id'], purchase['id']);
+    expect(payment['amount'], 500);
+    expect(payment['is_dirty'], 0);
   });
 
   test('classifyError host lookup is Offline', () {

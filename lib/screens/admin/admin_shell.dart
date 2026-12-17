@@ -4,6 +4,7 @@ import '../../design/st_widgets.dart';
 import 'admin_bill_screen.dart';
 import 'admin_income_screen.dart';
 import 'admin_inventory_screen.dart';
+import 'admin_supplier_purchases_screen.dart';
 import 'admin_wholesalers_screen.dart';
 
 class AdminShell extends StatefulWidget {
@@ -38,13 +39,14 @@ class _AdminShellState extends State<AdminShell> {
     return Scaffold(
       body: PageView.builder(
         controller: _pager,
-        itemCount: 4,
+        itemCount: 5,
         onPageChanged: (index) => setState(() => _index = index),
         itemBuilder: (context, index) => _KeepAdminPage(
             child: switch (index) {
           0 => const AdminInventoryScreen(),
           1 => AdminBillScreen(active: _index == index),
           2 => AdminWholesalersScreen(active: _index == index),
+          3 => AdminSupplierPurchasesScreen(active: _index == index),
           _ => AdminIncomeScreen(active: _index == index),
         }),
       ),
@@ -57,6 +59,7 @@ class _AdminShellState extends State<AdminShell> {
             STNavItem(icon: Icons.inventory_2, label: 'Inventory'),
             STNavItem(icon: Icons.receipt, label: 'Bill'),
             STNavItem(icon: Icons.store, label: 'Wholesalers'),
+            STNavItem(icon: Icons.shopping_bag, label: 'Purchases'),
             STNavItem(icon: Icons.attach_money, label: 'Income'),
           ],
         ),
