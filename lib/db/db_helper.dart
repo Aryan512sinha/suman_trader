@@ -30,7 +30,7 @@ class DbHelper {
   Future<Database> _openDatabase() async {
     return openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 23,
+      version: 24,
       onOpen: (d) async {
         await d.execute(
           'CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, delta_sets INTEGER NOT NULL DEFAULT 0, delta_boxes INTEGER NOT NULL DEFAULT 0, created_at INTEGER, attempts INTEGER DEFAULT 0)',
@@ -233,6 +233,10 @@ class DbHelper {
               d, 'local_bill_items', 'box_sale_quantity', 'INTEGER');
         }
         if (oldVersion < 22) await _createBoxCorrectionOutbox(d);
+        if (oldVersion < 24) {
+          await _addColumnIfMissing(d, 'local_bills', 'transportation_charge', 'REAL NOT NULL DEFAULT 0');
+          await _addColumnIfMissing(d, 'local_bills', 'packing_charge', 'REAL NOT NULL DEFAULT 0');
+        }
         if (oldVersion < 23) {
           await _addColumnIfMissing(
               d, 'box_inventory', 'is_bundle', 'INTEGER NOT NULL DEFAULT 0');
@@ -296,6 +300,8 @@ class DbHelper {
         subtotal REAL NOT NULL DEFAULT 0,
         discount_percent REAL NOT NULL DEFAULT 0,
         discount_amount REAL NOT NULL DEFAULT 0,
+        transportation_charge REAL NOT NULL DEFAULT 0,
+        packing_charge REAL NOT NULL DEFAULT 0,
         paid_amount REAL NOT NULL DEFAULT 0,
         due_amount REAL NOT NULL DEFAULT 0,
         payment_mode TEXT,
@@ -1639,6 +1645,8 @@ class DbHelper {
     required String customerType,
     required List<Map<String, Object?>> items,
     double discountPercent = 0,
+    double transportationCharge = 0,
+    double packingCharge = 0,
     double paidAmount = 0,
     String paymentMode = defaultPaymentMode,
     DateTime? createdAt,
@@ -1647,6 +1655,11 @@ class DbHelper {
     if (items.isEmpty) throw ArgumentError('A bill needs at least one item.');
     if (customerType != 'wholesaler' && customerType != 'retail') {
       throw ArgumentError.value(customerType, 'customerType');
+    }
+    if (!transportationCharge.isFinite || transportationCharge < 0 ||
+        !packingCharge.isFinite || packingCharge < 0 ||
+        (customerType == 'retail' && (transportationCharge != 0 || packingCharge != 0))) {
+      throw ArgumentError('Invalid bill charges.');
     }
     if (!discountPercent.isFinite ||
         discountPercent < 0 ||
@@ -1845,6 +1858,8 @@ class DbHelper {
         'subtotal': total,
         'discount_percent': appliedDiscountPercent,
         'discount_amount': discountAmount,
+        'transportation_charge': _roundCurrency(transportationCharge),
+        'packing_charge': _roundCurrency(packingCharge),
         'paid_amount': received,
         'due_amount': dueAmount,
         'will_pay_on': dueDate,

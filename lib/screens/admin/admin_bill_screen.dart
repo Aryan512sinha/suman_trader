@@ -43,6 +43,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   final TextEditingController _discountPercent =
       TextEditingController(text: '0');
   final TextEditingController _paidAmount = TextEditingController(text: '0');
+  final _transportationCharge = TextEditingController(text: '0');
+  final _packingCharge = TextEditingController(text: '0');
   List<Map<String, Object?>> _customers = [];
   List<Bangle> _stock = [];
   final Map<int, BoxInventory> _boxInventories = {};
@@ -85,6 +87,13 @@ class _AdminBillScreenState extends State<AdminBillScreen>
 
   double get _discountAmount => _roundCurrency(_subtotal * _discountRate / 100);
   double get _total => _roundCurrency(_subtotal - _discountAmount);
+  double _charge(TextEditingController controller) {
+    final value = double.tryParse(controller.text.trim());
+    return value != null && value.isFinite && value >= 0 ? _roundCurrency(value) : 0;
+  }
+
+  double get _billTotal => _total + (_customerType == 'wholesaler'
+      ? _charge(_transportationCharge) + _charge(_packingCharge) : 0);
   double get _paid => _customerType == 'wholesaler'
       ? (double.tryParse(_paidAmount.text.trim()) ?? 0)
       : 0;
@@ -104,6 +113,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     }
     _discountPercent.addListener(_refreshTotal);
     _paidAmount.addListener(_refreshTotal);
+    _transportationCharge.addListener(_refreshTotal);
+    _packingCharge.addListener(_refreshTotal);
     _loadStock();
     _loadCustomers();
   }
@@ -121,6 +132,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     }
     _discountPercent.dispose();
     _paidAmount.dispose();
+    _transportationCharge.dispose();
+    _packingCharge.dispose();
     super.dispose();
   }
 
@@ -504,6 +517,15 @@ class _AdminBillScreenState extends State<AdminBillScreen>
       _showValidation(_discountPercent, 'Enter a discount between 0 and 100%.');
       return;
     }
+    if (_customerType == 'wholesaler') {
+      for (final controller in [_transportationCharge, _packingCharge]) {
+        final value = double.tryParse(controller.text.trim().isEmpty ? '0' : controller.text.trim());
+        if (value == null || !value.isFinite || value < 0) {
+          _showValidation(controller, 'Enter a valid non-negative charge.');
+          return;
+        }
+      }
+    }
     if (paidAmount == null ||
         !paidAmount.isFinite ||
         paidAmount < 0 ||
@@ -548,6 +570,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
         customerId: _selectedCustomerId!,
         customerType: _customerType,
         discountPercent: discountPercent,
+        transportationCharge: _customerType == 'wholesaler' ? _charge(_transportationCharge) : 0,
+        packingCharge: _customerType == 'wholesaler' ? _charge(_packingCharge) : 0,
         paidAmount: paidAmount,
         paymentMode: _paymentMode,
         expectedDate: _customerType == 'wholesaler' ? _expectedDate : null,
@@ -598,6 +622,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
         });
         _discountPercent.text = '0';
         _paidAmount.text = '0';
+        _transportationCharge.text = '0';
+        _packingCharge.text = '0';
         await _loadStock();
       }
     } catch (error) {
@@ -1199,6 +1225,13 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                   ),
                 )),
             _validationFor(_discountPercent),
+            for (final charge in [('Transportation charge', _transportationCharge), ('Packing charge', _packingCharge)]) ...[
+              const SizedBox(height: STTokens.space8),
+              _summaryRow(charge.$1, SizedBox(width: 110, child: Semantics(label: charge.$1, child: _priceField(charge.$2, rupees: true)))),
+              _validationFor(charge.$2),
+            ],
+            _summaryRow('Bill total', Text(_formatAmount(_billTotal), style: amountStyle)),
+            const Text('Charges are bill-only. Paid and due refer to product revenue.', style: TextStyle(color: STTokens.inkSoft)),
             const SizedBox(height: STTokens.space8),
             _summaryRow(
                 'Paid',
@@ -1274,7 +1307,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
             style: const TextStyle(fontWeight: STTokens.boldWeight)),
         for (final entry in breakdown)
           Text(entry, style: const TextStyle(color: STTokens.inkSoft)),
-        Text('Bill total ${_formatAmount(_total)}'),
+        Text('Bill total ${_formatAmount(_billTotal)}'),
       ])),
     );
   }

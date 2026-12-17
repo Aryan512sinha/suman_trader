@@ -518,6 +518,8 @@ class SyncService {
           'wholesaler_id': wholesalerRemoteId,
           'customer_name': row['customer_name'] as String? ?? '',
           'subtotal': (row['subtotal'] as num?)?.toDouble() ?? 0,
+          'transportation_charge': (row['transportation_charge'] as num?)?.toDouble() ?? 0,
+          'packing_charge': (row['packing_charge'] as num?)?.toDouble() ?? 0,
           'discount_percent':
               (row['discount_percent'] as num?)?.toDouble() ?? 0,
           'total': (row['total'] as num?)?.toDouble() ?? 0,
@@ -1556,6 +1558,8 @@ class SyncService {
           'wholesaler_id': wholesalerId,
           'total': (row['total'] as num?)?.toDouble() ?? 0,
           'subtotal': (row['subtotal'] as num?)?.toDouble() ?? 0,
+          'transportation_charge': (row['transportation_charge'] as num?)?.toDouble() ?? 0,
+          'packing_charge': (row['packing_charge'] as num?)?.toDouble() ?? 0,
           'discount_percent':
               (row['discount_percent'] as num?)?.toDouble() ?? 0,
           'discount_amount': max(

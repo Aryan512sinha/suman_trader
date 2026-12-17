@@ -85,6 +85,8 @@ class BillPdfService {
     final customerName = _text(bill['customer_name']);
     final isWholesaler = bill['customer_type'] == 'wholesaler';
     final total = _number(bill['total']);
+    final transportation = isWholesaler ? _number(bill['transportation_charge']) : 0.0;
+    final packing = isWholesaler ? _number(bill['packing_charge']) : 0.0;
     Uint8List? logoBytes;
     try {
       logoBytes = (await rootBundle.load('assets/branding/logo.png'))
@@ -232,10 +234,15 @@ class BillPdfService {
               '-${money(_number(bill['discount_amount']))}',
             ),
           ],
-          _totalRow('Total', money(total), bold: true),
           if (isWholesaler) ...[
-            _totalRow('Paid', money(_number(bill['paid_amount']))),
-            _totalRow('Due', money(_number(bill['due_amount']))),
+            _totalRow('Product total', money(total)),
+            _totalRow('Transportation charge', money(transportation)),
+            _totalRow('Packing charge', money(packing)),
+          ],
+          _totalRow('Total', money(total + transportation + packing), bold: true),
+          if (isWholesaler) ...[
+            _totalRow('Product paid', money(_number(bill['paid_amount']))),
+            _totalRow('Product due', money(_number(bill['due_amount']))),
           ],
         ],
       ),

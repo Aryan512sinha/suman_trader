@@ -70,7 +70,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
       await _shareService.shareBillPdf(
         billId: widget.billId,
         pdfBytes: data.pdfBytes,
-        total: _number(data.bill['total']),
+        total: _number(data.bill['total']) + _number(data.bill['transportation_charge']) + _number(data.bill['packing_charge']),
         due: _number(data.bill['due_amount']),
       );
     } catch (error) {
@@ -95,7 +95,7 @@ class _BillPreviewScreenState extends State<BillPreviewScreen> {
       return;
     }
     final total = formatIndianMoney(
-      _number(data.bill['total']),
+      _number(data.bill['total']) + _number(data.bill['transportation_charge']) + _number(data.bill['packing_charge']),
       useRupeeSymbol: false,
     );
     final due = formatIndianMoney(

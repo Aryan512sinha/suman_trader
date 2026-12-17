@@ -113,6 +113,8 @@ void main() {
     String customerType = 'wholesaler',
     double paid = 0,
     double discount = 0,
+    double transportation = 0,
+    double packing = 0,
     String mode = defaultPaymentMode,
     String instant = '2026-12-10T10:00:00+05:30',
     DateTime? expectedDate,
@@ -135,6 +137,8 @@ void main() {
       expectedDate: expectedDate,
       paidAmount: paid,
       discountPercent: discount,
+      transportationCharge: transportation,
+      packingCharge: packing,
       paymentMode: mode,
       items: [
         {'bangle_id': stockId, 'sets': 1, 'boxes': 0, 'unit_price': 10000}
@@ -234,6 +238,16 @@ void main() {
     expect(transactions.single['amount'], 10000);
     expect(transactions.single['paid_on'], bill['created_at']);
     expect(await db.query('payments'), isEmpty);
+  });
+
+  test('bill-only charges persist without increasing income or product due', () async {
+    final id = await createBill(paid: 10000, transportation: 200, packing: 100);
+    final bill = (await BillingRepository().getBill(id))!;
+    expect(bill['transportation_charge'], 200);
+    expect(bill['packing_charge'], 100);
+    expect(bill['total'], 10000);
+    expect(bill['due_amount'], 0);
+    await expectIncome(DateTime(2026, 12, 10), IncomePeriod.day, cash: 10000);
   });
 
   test('full, partial and discounted upfront receipts count once', () async {
