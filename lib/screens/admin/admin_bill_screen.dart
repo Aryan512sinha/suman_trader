@@ -999,13 +999,13 @@ class _AdminBillScreenState extends State<AdminBillScreen>
               value: line.saleMode,
               label: 'Sell as',
               items: [
-                DropdownMenuItem(
+                if (inventory.isBundle || inventory.variants.any((v) => v.setsPerBox > 0)) DropdownMenuItem(
                   value: 'loose',
                   child: Text(inventory.isBundle
                       ? 'Open bundle · single box'
                       : 'Loose set'),
                 ),
-                DropdownMenuItem(
+                if (inventory.sealedBoxes > 0 || line.saleMode == 'box') DropdownMenuItem(
                   value: 'box',
                   child: Text(
                       inventory.isBundle ? 'Whole 20-box bundle' : 'Whole box'),

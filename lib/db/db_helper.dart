@@ -833,8 +833,10 @@ class DbHelper {
     required int sealedBoxes,
     required List<BoxVariant> variants,
     bool isBundle = false,
+    bool openBundle = false,
+    bool wholeOnly = false,
   }) async {
-    if (sealedBoxes < 1 || variants.isEmpty) {
+    if ((openBundle ? (!isBundle || sealedBoxes != 0) : sealedBoxes < 1) || variants.isEmpty) {
       throw ArgumentError('Stock needs a positive quantity of each variant.');
     }
     if (isBundle) {
@@ -852,14 +854,14 @@ class DbHelper {
               1 ||
           variants.first.color.trim().toLowerCase() !=
               cover.color.trim().toLowerCase() ||
-          totalBoxes != 20) {
+          (openBundle ? totalBoxes >= 20 : totalBoxes != 20)) {
         throw ArgumentError(
             'A bundle must contain exactly 20 boxes of one colour.');
       }
     } else if (variants.any((variant) =>
         variant.color.trim().isEmpty ||
         variant.size.trim().isEmpty ||
-        variant.setsPerBox < 1)) {
+        (wholeOnly ? variant.setsPerBox != 0 : variant.setsPerBox < 1))) {
       throw ArgumentError('A box needs a positive quantity of each variant.');
     }
     final recipe = <String, (int, int)>{};
@@ -894,8 +896,8 @@ class DbHelper {
       final map = cover.toMap()
         ..remove('id')
         ..['boxes'] = sealedBoxes
-        ..['sets'] = sealedBoxes * quantityPerContainer
-        ..['quantity'] = sealedBoxes * quantityPerContainer + sealedBoxes;
+        ..['sets'] = (openBundle ? 1 : sealedBoxes) * quantityPerContainer
+        ..['quantity'] = (openBundle ? 1 : sealedBoxes) * quantityPerContainer + sealedBoxes;
       map['remote_id'] = _uuid();
       map['updated_at'] = now;
       map['is_dirty'] = 1;
@@ -908,7 +910,7 @@ class DbHelper {
         'sealed_boxes': sealedBoxes,
         'configured': 1,
         'recipe_json': jsonEncode(normalized.map((v) => v.toJson()).toList()),
-        'open_boxes_json': '[]',
+        'open_boxes_json': openBundle ? jsonEncode([{'id': _uuid(), 'contents': [for (final v in normalized) {'color': v.color, 'size': v.size, 'sets_left': v.boxesPerBundle}]}]) : '[]',
         'is_bundle': isBundle ? 1 : 0,
         'updated_at': now,
         'is_dirty': 1,

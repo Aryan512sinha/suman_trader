@@ -37,17 +37,17 @@ class BoxContentsController extends ChangeNotifier {
   String get signature =>
       '$boxes|${rows.map((r) => '${r.color}/${r.size}/${r.sets}').join(',')}';
 
-  List<BoxVariant> toVariants() => [
+  List<BoxVariant> toVariants({bool wholeOnly = false}) => [
         for (final r in rows)
           BoxVariant(
-              color: r.color.trim(), size: r.size.trim(), setsPerBox: r.sets),
+              color: r.color.trim(), size: r.size.trim(), setsPerBox: wholeOnly ? 0 : r.sets),
       ];
 
-  String? validate({bool needBoxes = true}) {
+  String? validate({bool needBoxes = true, bool wholeOnly = false}) {
     if (rows.any((r) => r.color.trim().isEmpty || r.size.trim().isEmpty)) {
       return 'Choose a colour and size for every line in the box.';
     }
-    if (rows.any((r) => r.sets < 1)) {
+    if (!wholeOnly && rows.any((r) => r.sets < 1)) {
       return 'Every line needs at least 1 set.';
     }
     if (needBoxes && boxes < 1) return 'Enter how many boxes you have.';
@@ -81,12 +81,14 @@ class BoxContentsEditor extends StatelessWidget {
     required this.colors,
     required this.sizes,
     this.showBoxCount = true,
+    this.wholeOnly = false,
   });
 
   final BoxContentsController controller;
   final List<String> colors;
   final List<String> sizes;
   final bool showBoxCount;
+  final bool wholeOnly;
 
   static const _other = '__other__';
 
@@ -103,7 +105,7 @@ class BoxContentsEditor extends StatelessWidget {
             Text('What is inside ONE box?', style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
             Text(
-              "Add one line for each different colour or size in the box. "
+              wholeOnly ? 'Add each colour and size in the whole box; no sets required.' : "Add one line for each different colour or size in the box. "
               "Example: a box with 4 sizes of red = 4 lines, 1 set each.",
               style: theme.textTheme.bodySmall,
             ),
@@ -118,7 +120,7 @@ class BoxContentsEditor extends StatelessWidget {
                   minimumSize: const Size.fromHeight(48)),
             ),
             const SizedBox(height: 12),
-            Container(
+            if (!wholeOnly) Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: scheme.primaryContainer,
@@ -150,7 +152,7 @@ class BoxContentsEditor extends StatelessWidget {
                 onChanged: (v) => controller.change(() => controller.boxes = v),
               ),
               const SizedBox(height: 8),
-              Text(
+              if (!wholeOnly) Text(
                 '${controller.boxes} boxes × ${controller.setsPerBox} sets '
                 '= ${controller.totalSets} sets in stock',
                 style: theme.textTheme.bodySmall
@@ -197,7 +199,7 @@ class BoxContentsEditor extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          _CountField(
+          if (!wholeOnly) _CountField(
             label: 'Sets of this in one box',
             value: row.sets,
             min: 1,
@@ -315,7 +317,7 @@ class BundleContentsController extends ChangeNotifier {
           ),
       ];
 
-  String? validate() {
+  String? validate({bool open = false}) {
     if (rows.any((row) => row.size.trim().isEmpty || row.boxes < 1)) {
       return 'Choose a size and positive box count for every line.';
     }
@@ -323,16 +325,17 @@ class BundleContentsController extends ChangeNotifier {
         rows.length) {
       return 'Each size can only appear once in the bundle.';
     }
-    if (boxesPerBundle != 20) {
+    if (open && boxesPerBundle >= 20) return 'An open bundle must contain 1 to 19 boxes.';
+    if (!open && boxesPerBundle != 20) {
       return 'A bundle must contain exactly 20 boxes; currently it has $boxesPerBundle.';
     }
-    if (bundles < 1) return 'Enter how many bundles you received.';
+    if (!open && bundles < 1) return 'Enter how many bundles you received.';
     return null;
   }
 
   void addRow() {
-    final donor = rows.firstWhere((row) => row.boxes > 1);
-    donor.boxes--;
+    final donor = rows.where((row) => row.boxes > 1).firstOrNull;
+    if (donor != null) donor.boxes--;
     rows.add(BundleSizeRow(size: rows.last.size, boxes: 1));
     notifyListeners();
   }
@@ -355,8 +358,10 @@ class BundleContentsEditor extends StatelessWidget {
     super.key,
     required this.controller,
     required this.sizes,
+    this.open = false,
   });
 
+  final bool open;
   final BundleContentsController controller;
   final List<String> sizes;
 
@@ -370,11 +375,11 @@ class BundleContentsEditor extends StatelessWidget {
       builder: (context, _) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Size mix in each 20-box bundle',
+          Text(open ? 'Remaining boxes in open bundle' : 'Size mix in each 20-box bundle',
               style: theme.textTheme.titleSmall),
           const SizedBox(height: 4),
           Text(
-            'Choose how the 20 boxes are divided between sizes. '
+            open ? 'Enter the remaining individual boxes by size.' : 'Choose how the 20 boxes are divided between sizes. '
             'Each bundle you add uses this same mix.',
             style: theme.textTheme.bodySmall,
           ),
@@ -389,15 +394,15 @@ class BundleContentsEditor extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            '${controller.boxesPerBundle} / 20 boxes per bundle',
+            open ? '${controller.boxesPerBundle} remaining boxes' : '${controller.boxesPerBundle} / 20 boxes per bundle',
             style: theme.textTheme.titleSmall?.copyWith(
-              color: controller.boxesPerBundle == 20
+              color: (open ? controller.boxesPerBundle < 20 : controller.boxesPerBundle == 20)
                   ? theme.colorScheme.primary
                   : theme.colorScheme.error,
             ),
           ),
           const SizedBox(height: 12),
-          _CountField(
+          if (!open) _CountField(
             label: 'How many bundles did you receive?',
             value: controller.bundles,
             min: 1,
@@ -405,7 +410,7 @@ class BundleContentsEditor extends StatelessWidget {
                 controller.change(() => controller.bundles = value),
           ),
           const SizedBox(height: 8),
-          Text(
+          if (!open) Text(
             '${controller.bundles} bundles × 20 boxes = '
             '${controller.bundles * 20} individual boxes',
             style: theme.textTheme.bodySmall

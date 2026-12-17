@@ -66,6 +66,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
   bool _processingPhoto = false;
   bool _popCommitted = false;
   bool _bundleMode = false;
+  bool _openBundle = false;
+  bool _wholeOnly = false;
 
   /// Old box stock that has no contents recorded yet.
   bool _configureLegacyBoxes = false;
@@ -83,7 +85,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   String get _signature =>
       '${_imagePath.value ?? ''}|${_desc.text}|${_setsText.value}|${_boxesText.value}|'
       '${_type.value}|${_color.value}|${_size.value}|${_box.signature}|'
-      '$_bundleMode|${_bundle.signature}';
+      '$_bundleMode|$_openBundle|$_wholeOnly|${_bundle.signature}';
 
   bool get _dirty => !_saving && _signature != _initialSignature;
 
@@ -348,13 +350,13 @@ class _AddEditScreenState extends State<AddEditScreen> {
     final isNew = widget.bangle == null;
     final boxMode = _showBoxEditor;
     if (boxMode && _bundleMode) {
-      final problem = _bundle.validate();
+      final problem = _bundle.validate(open: _openBundle);
       if (problem != null) {
         _snack(problem);
         return;
       }
     } else if (boxMode) {
-      final problem = _box.validate(needBoxes: !_configureLegacyBoxes);
+      final problem = _box.validate(needBoxes: !_configureLegacyBoxes, wholeOnly: _wholeOnly);
       if (problem != null) {
         _snack(problem);
         return;
@@ -398,14 +400,14 @@ class _AddEditScreenState extends State<AddEditScreen> {
                 : _size.value,
         // Box quantities are changed by the explicit box correction actions.
         sets: newBundleItem
-            ? _bundle.bundles * 20
+            ? (_openBundle ? _bundle.boxesPerBundle : _bundle.bundles * 20)
             : newBoxItem
-                ? _box.totalSets
+                ? (_wholeOnly ? 0 : _box.totalSets)
                 : _boxManaged
                     ? _setsValue
                     : _setsValue,
         boxes: newBundleItem
-            ? _bundle.bundles
+            ? (_openBundle ? 0 : _bundle.bundles)
             : newBoxItem
                 ? _box.boxes
                 : _boxManaged
@@ -420,7 +422,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
         saved = b.copyWith(
           id: await DbHelper.instance.createBoxInventory(
             cover: b,
-            sealedBoxes: _bundle.bundles,
+            sealedBoxes: _openBundle ? 0 : _bundle.bundles,
+            openBundle: _openBundle,
             variants: _bundle.toVariants(_color.value),
             isBundle: true,
           ),
@@ -430,7 +433,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
           id: await DbHelper.instance.createBoxInventory(
             cover: b,
             sealedBoxes: _box.boxes,
-            variants: _box.toVariants(),
+            variants: _box.toVariants(wholeOnly: _wholeOnly),
+            wholeOnly: _wholeOnly,
           ),
         );
       } else if (isNew) {
@@ -617,8 +621,16 @@ class _AddEditScreenState extends State<AddEditScreen> {
                                 style: theme.textTheme.bodySmall,
                               ),
                             ),
+                          if (widget.bangle == null)
+                            SwitchListTile(
+                              title: Text(_bundleMode ? 'Open bundle (leftover boxes)' : 'Whole box only (no sets)'),
+                              value: _bundleMode ? _openBundle : _wholeOnly,
+                              onChanged: (value) => setState(() {
+                                if (_bundleMode) { _openBundle = value; } else { _wholeOnly = value; }
+                              }),
+                            ),
                           if (_bundleMode) ...[
-                            Text('Colour for all 20 boxes',
+                            Text(_openBundle ? 'Bundle colour' : 'Colour for all 20 boxes',
                                 style: theme.textTheme.bodySmall),
                             const SizedBox(height: 8),
                             _OptionChips(
@@ -636,6 +648,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
                             BundleContentsEditor(
                               controller: _bundle,
                               sizes: _sizes,
+                              open: _openBundle,
                             ),
                           ] else
                             BoxContentsEditor(
@@ -643,6 +656,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
                               colors: _colors,
                               sizes: _sizes,
                               showBoxCount: !_configureLegacyBoxes,
+                              wholeOnly: _wholeOnly,
                             ),
                         ] else if (_boxManaged)
                           _boxSummary(theme)
