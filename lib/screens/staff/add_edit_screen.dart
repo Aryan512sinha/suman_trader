@@ -724,7 +724,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   Widget _boxSummary(ThemeData theme) {
     final inv = _inventory!;
     if (inv.isWholeOnly) {
-      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Whole boxes by colour and size'), for (final v in inv.variants) Text('${v.color} ${v.size}: ${inv.availableFor(v)} boxes')]);
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Whole boxes by colour and size'), for (final v in inv.variants) _variantCorrection(inv, v)]);
     }
     if (inv.isBundle) {
       return Column(
@@ -741,10 +741,13 @@ class _AddEditScreenState extends State<AddEditScreen> {
               child: Text(
                 '${variant.color} · ${variant.size}: '
                 '${variant.boxesPerBundle * inv.sealedBoxes} boxes sealed · '
-                '${inv.remainingFor(variant)} boxes total in stock',
+                '${inv.remainingFor(variant)} loose · ${inv.availableFor(variant)} total boxes',
                 style: theme.textTheme.bodySmall,
               ),
             ),
+          for (final variant in inv.variants) _variantCorrection(inv, variant),
+          OutlinedButton(onPressed: () => _adjustBoxStock('add_box'), child: const Text('Add one sealed bundle')),
+          OutlinedButton(onPressed: inv.sealedBoxes == 0 ? null : () => _adjustBoxStock('remove_box'), child: const Text('Remove one sealed bundle')),
           for (var index = 0; index < inv.openBoxes.length; index++)
             Text(
               'Open bundle ${index + 1}: '
@@ -794,9 +797,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
                 ),
                 IconButton(
                   tooltip: 'Add one ${variant.color} ${variant.size} set',
-                  onPressed: inv.sealedBoxes + inv.totalOpenBoxes == 0
-                      ? null
-                      : () => _adjustBoxStock(
+                  onPressed: () => _adjustBoxStock(
                             'add_set',
                             color: variant.color,
                             size: variant.size,
@@ -822,13 +823,14 @@ class _AddEditScreenState extends State<AddEditScreen> {
         ),
         const SizedBox(height: 4),
         Text(
-          'Set changes update the first open box containing that variant. '
-          'If none is open, a sealed box is opened first.',
+          'Adding loose sets never opens sealed boxes. Removing sets uses loose stock first.',
           style: theme.textTheme.bodySmall,
         ),
       ],
     );
   }
+
+  Widget _variantCorrection(BoxInventory inv, BoxVariant variant) => Row(children: [Expanded(child: Text('${variant.color} · ${variant.size}: ${inv.availableFor(variant)} boxes')), IconButton(tooltip: 'Remove one box', onPressed: inv.remainingFor(variant) == 0 ? null : () => _adjustBoxStock('remove_set', color: variant.color, size: variant.size), icon: const Icon(Icons.remove_circle_outline)), IconButton(tooltip: 'Add one loose box', onPressed: () => _adjustBoxStock('add_set', color: variant.color, size: variant.size), icon: const Icon(Icons.add_circle_outline))]);
 
   Future<void> _adjustBoxStock(
     String action, {
@@ -837,7 +839,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   }) async {
     final isRemoval = action.startsWith('remove_');
     final subject = action == 'remove_box'
-        ? 'the first open box and all sets left in it, or one sealed box if none is open'
+        ? 'one sealed container, or the first open container if no sealed stock remains'
         : 'one $color $size set from the first open box containing it';
     if (isRemoval) {
       final confirmed = await showDialog<bool>(

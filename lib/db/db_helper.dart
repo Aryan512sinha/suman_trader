@@ -966,10 +966,6 @@ class DbHelper {
       }
       final group = groups.single;
       final isBundle = (group['is_bundle'] as int? ?? 0) == 1;
-      if (isBundle) {
-        throw StateError(
-            'Bundle stock cannot be adjusted as single-box stock.');
-      }
       final recipe = (jsonDecode(group['recipe_json'] as String) as List)
           .map((raw) => Map<String, dynamic>.from(raw as Map))
           .toList();
@@ -982,7 +978,7 @@ class DbHelper {
       String? targetBoxId;
       var openedSealed = false;
       final recipeSets = recipe.fold<int>(0,
-          (total, variant) => total + (variant['sets_per_box'] as num).toInt());
+          (total, variant) => total + ((isBundle ? variant['boxes_per_bundle'] : variant['sets_per_box']) as num).toInt());
 
       Map<String, dynamic> newOpenBox() => {
             'id': _uuid(),
@@ -991,7 +987,7 @@ class DbHelper {
                 {
                   'color': variant['color'],
                   'size': variant['size'],
-                  'sets_left': (variant['sets_per_box'] as num).toInt(),
+                  'sets_left': ((isBundle ? variant['boxes_per_bundle'] : variant['sets_per_box']) as num).toInt(),
                 },
             ],
           };
@@ -1011,6 +1007,11 @@ class DbHelper {
               entry['size'] == chosenSize &&
               (action == 'add_set' || (entry['sets_left'] as num).toInt() > 0));
         });
+        if (boxIndex < 0 && action == 'add_set') {
+          final box = {'id': _uuid(), 'contents': [{'color': chosenColor, 'size': chosenSize, 'sets_left': 0}]};
+          openBoxes.add(box);
+          boxIndex = openBoxes.length - 1;
+        }
         if (boxIndex < 0) {
           if (sealed < 1) {
             throw StateError(action == 'add_set'
@@ -1045,7 +1046,7 @@ class DbHelper {
       } else if (action == 'add_box') {
         sealed++;
         setsDelta = recipeSets;
-      } else if (openBoxes.isNotEmpty) {
+      } else if (sealed == 0 && openBoxes.isNotEmpty) {
         final box = openBoxes.removeAt(0);
         targetBoxId = box['id'] as String;
         setsDelta = -(box['contents'] as List).fold<int>(
