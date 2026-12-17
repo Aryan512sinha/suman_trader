@@ -835,8 +835,9 @@ class DbHelper {
     bool isBundle = false,
     bool openBundle = false,
     bool wholeOnly = false,
+    List<BoxVariant> looseVariants = const [],
   }) async {
-    if ((openBundle ? (!isBundle || sealedBoxes != 0) : sealedBoxes < 1) || variants.isEmpty) {
+    if ((wholeOnly ? sealedBoxes != 0 : openBundle ? (!isBundle || sealedBoxes != 0) : sealedBoxes < 0 || (sealedBoxes == 0 && looseVariants.isEmpty)) || variants.isEmpty) {
       throw ArgumentError('Stock needs a positive quantity of each variant.');
     }
     if (isBundle) {
@@ -861,7 +862,7 @@ class DbHelper {
     } else if (variants.any((variant) =>
         variant.color.trim().isEmpty ||
         variant.size.trim().isEmpty ||
-        (wholeOnly ? variant.setsPerBox != 0 : variant.setsPerBox < 1))) {
+        (wholeOnly ? variant.setsPerBox != 0 || variant.boxesPerBundle < 1 : variant.setsPerBox < 1))) {
       throw ArgumentError('A box needs a positive quantity of each variant.');
     }
     final recipe = <String, (int, int)>{};
@@ -890,14 +891,21 @@ class DbHelper {
       (total, variant) =>
           total + variant.quantityPerContainer(isBundle: isBundle),
     );
+    final initialLoose = wholeOnly || openBundle ? normalized : looseVariants;
+    if (!wholeOnly && initialLoose.any((v) => v.boxesPerBundle < 1 || !normalized.any((n) => n.color == v.color && n.size == v.size))) {
+      throw ArgumentError('Invalid leftover box variant.');
+    }
+    final looseCount = initialLoose.fold<int>(0, (sum, v) => sum + v.boxesPerBundle);
+    if (!wholeOnly && looseCount >= 20) throw ArgumentError('Too many leftover boxes.');
+    final totalUnits = sealedBoxes * quantityPerContainer + looseCount;
     final d = await db;
     return d.transaction((txn) async {
       final now = DateTime.now().millisecondsSinceEpoch;
       final map = cover.toMap()
         ..remove('id')
         ..['boxes'] = sealedBoxes
-        ..['sets'] = (openBundle ? 1 : sealedBoxes) * quantityPerContainer
-        ..['quantity'] = (openBundle ? 1 : sealedBoxes) * quantityPerContainer + sealedBoxes;
+        ..['sets'] = totalUnits
+        ..['quantity'] = totalUnits + sealedBoxes;
       map['remote_id'] = _uuid();
       map['updated_at'] = now;
       map['is_dirty'] = 1;
@@ -909,9 +917,9 @@ class DbHelper {
         'bangle_id': bangleId,
         'sealed_boxes': sealedBoxes,
         'configured': 1,
-        'recipe_json': jsonEncode(normalized.map((v) => v.toJson()).toList()),
-        'open_boxes_json': openBundle ? jsonEncode([{'id': _uuid(), 'contents': [for (final v in normalized) {'color': v.color, 'size': v.size, 'sets_left': v.boxesPerBundle}]}]) : '[]',
-        'is_bundle': isBundle ? 1 : 0,
+        'recipe_json': jsonEncode(normalized.map((v) => {...v.toJson(), if (wholeOnly) 'whole_only': true}).toList()),
+        'open_boxes_json': initialLoose.isNotEmpty ? jsonEncode([{'id': _uuid(), 'contents': [for (final v in initialLoose) {'color': v.color, 'size': v.size, 'sets_left': v.boxesPerBundle}]}]) : '[]',
+        'is_bundle': (isBundle || wholeOnly) ? 1 : 0,
         'updated_at': now,
         'is_dirty': 1,
         'is_deleted': 0,

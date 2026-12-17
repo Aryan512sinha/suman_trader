@@ -1002,7 +1002,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                 if (inventory.isBundle || inventory.variants.any((v) => v.setsPerBox > 0)) DropdownMenuItem(
                   value: 'loose',
                   child: Text(inventory.isBundle
-                      ? 'Open bundle · single box'
+                      ? (inventory.isWholeOnly ? 'Whole box' : 'Open bundle · single box')
                       : 'Loose set'),
                 ),
                 if (inventory.sealedBoxes > 0 || line.saleMode == 'box') DropdownMenuItem(
@@ -1029,7 +1029,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
               const SizedBox(height: STTokens.space12),
               _select<String>(
                 value: variantKey,
-                label: inventory.isBundle ? 'Box size' : 'Set colour and size',
+                label: inventory.isBundle ? 'Box colour and size' : 'Set colour and size',
                 items: [
                   for (final variant in inventory.variants)
                     DropdownMenuItem(
@@ -1062,7 +1062,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                 },
               ),
               Text(
-                '${inventory.isBundle ? 'Open bundles' : 'Open boxes'}: '
+                '${inventory.isWholeOnly ? 'Whole box stock' : inventory.isBundle ? 'Open bundles' : 'Open boxes'}: '
                 '${inventory.totalOpenBoxes}. '
                 '${inventory.isBundle ? 'Sealed bundles' : 'Sealed boxes'}: '
                 '${inventory.sealedBoxes}',

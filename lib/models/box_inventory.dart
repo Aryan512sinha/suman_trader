@@ -5,6 +5,7 @@ class BoxVariant {
     required this.setsPerBox,
     this.remainingSets,
     this.boxesPerBundle = 0,
+    this.wholeOnly = false,
   });
 
   final String color;
@@ -12,6 +13,7 @@ class BoxVariant {
   final int setsPerBox;
   final int? remainingSets;
   final int boxesPerBundle;
+  final bool wholeOnly;
 
   int quantityPerContainer({required bool isBundle}) =>
       isBundle ? boxesPerBundle : setsPerBox;
@@ -20,6 +22,7 @@ class BoxVariant {
         'color': color,
         'size': size,
         'sets_per_box': setsPerBox,
+        if (wholeOnly) 'whole_only': true,
         if (boxesPerBundle > 0) 'boxes_per_bundle': boxesPerBundle,
       };
 
@@ -28,6 +31,7 @@ class BoxVariant {
         size: json['size'] as String,
         setsPerBox: (json['sets_per_box'] as num).toInt(),
         remainingSets: (json['remaining_sets'] as num?)?.toInt(),
+        wholeOnly: json['whole_only'] == true,
         boxesPerBundle: (json['boxes_per_bundle'] as num?)?.toInt() ?? 0,
       );
 }
@@ -60,6 +64,8 @@ class BoxInventory {
   final List<BoxVariant> variants;
   final List<OpenStockBox> openBoxes;
   final bool isBundle;
+
+  bool get isWholeOnly => variants.isNotEmpty && variants.every((v) => v.wholeOnly);
 
   int get totalOpenBoxes => openBoxes.length;
 

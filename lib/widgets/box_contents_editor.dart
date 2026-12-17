@@ -40,17 +40,17 @@ class BoxContentsController extends ChangeNotifier {
   List<BoxVariant> toVariants({bool wholeOnly = false}) => [
         for (final r in rows)
           BoxVariant(
-              color: r.color.trim(), size: r.size.trim(), setsPerBox: wholeOnly ? 0 : r.sets),
+              color: r.color.trim(), size: r.size.trim(), setsPerBox: wholeOnly ? 0 : r.sets, boxesPerBundle: wholeOnly ? r.sets : 0),
       ];
 
   String? validate({bool needBoxes = true, bool wholeOnly = false}) {
     if (rows.any((r) => r.color.trim().isEmpty || r.size.trim().isEmpty)) {
       return 'Choose a colour and size for every line in the box.';
     }
-    if (!wholeOnly && rows.any((r) => r.sets < 1)) {
+    if (rows.any((r) => r.sets < 1)) {
       return 'Every line needs at least 1 set.';
     }
-    if (needBoxes && boxes < 1) return 'Enter how many boxes you have.';
+    if (!wholeOnly && needBoxes && boxes < 1) return 'Enter how many boxes you have.';
     return null;
   }
 
@@ -102,10 +102,10 @@ class BoxContentsEditor extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('What is inside ONE box?', style: theme.textTheme.titleSmall),
+            Text(wholeOnly ? 'Whole boxes by colour and size' : 'What is inside ONE box?', style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
             Text(
-              wholeOnly ? 'Add each colour and size in the whole box; no sets required.' : "Add one line for each different colour or size in the box. "
+              wholeOnly ? 'Enter the number of individual whole boxes for each colour and size.' : "Add one line for each different colour or size in the box. "
               "Example: a box with 4 sizes of red = 4 lines, 1 set each.",
               style: theme.textTheme.bodySmall,
             ),
@@ -120,6 +120,7 @@ class BoxContentsEditor extends StatelessWidget {
                   minimumSize: const Size.fromHeight(48)),
             ),
             const SizedBox(height: 12),
+            if (wholeOnly) Text('Total: ${controller.setsPerBox} whole boxes'),
             if (!wholeOnly) Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
@@ -143,7 +144,7 @@ class BoxContentsEditor extends StatelessWidget {
                 ],
               ),
             ),
-            if (showBoxCount) ...[
+            if (showBoxCount && !wholeOnly) ...[
               const SizedBox(height: 16),
               _CountField(
                 label: 'How many boxes like this?',
@@ -199,8 +200,8 @@ class BoxContentsEditor extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          if (!wholeOnly) _CountField(
-            label: 'Sets of this in one box',
+          _CountField(
+            label: wholeOnly ? 'Number of whole boxes' : 'Sets of this in one box',
             value: row.sets,
             min: 1,
             onChanged: (v) => controller.change(() => row.sets = v),
@@ -292,6 +293,7 @@ class BundleSizeRow {
 
   String size;
   int boxes;
+  int looseBoxes = 0;
 }
 
 class BundleContentsController extends ChangeNotifier {
@@ -300,12 +302,14 @@ class BundleContentsController extends ChangeNotifier {
 
   final List<BundleSizeRow> rows;
   int bundles = 1;
+  int get looseTotal => rows.fold<int>(0, (sum, row) => sum + row.looseBoxes);
+  List<BoxVariant> looseVariants(String color) => [for (final row in rows) if (row.looseBoxes > 0) BoxVariant(color: color.trim(), size: row.size.trim(), setsPerBox: 0, boxesPerBundle: row.looseBoxes)];
 
   int get boxesPerBundle =>
       rows.fold<int>(0, (total, row) => total + row.boxes);
 
   String get signature =>
-      '$bundles|${rows.map((row) => '${row.size}/${row.boxes}').join(',')}';
+      '$bundles|${rows.map((row) => '${row.size}/${row.boxes}/${row.looseBoxes}').join(',')}';
 
   List<BoxVariant> toVariants(String color) => [
         for (final row in rows)
@@ -329,7 +333,8 @@ class BundleContentsController extends ChangeNotifier {
     if (!open && boxesPerBundle != 20) {
       return 'A bundle must contain exactly 20 boxes; currently it has $boxesPerBundle.';
     }
-    if (!open && bundles < 1) return 'Enter how many bundles you received.';
+    if (bundles < 0 || (bundles == 0 && looseTotal == 0)) return 'Enter sealed bundles or leftover boxes.';
+    if (looseTotal >= 20) return 'Enter fewer than 20 leftover boxes.';
     return null;
   }
 
@@ -405,14 +410,14 @@ class BundleContentsEditor extends StatelessWidget {
           if (!open) _CountField(
             label: 'How many bundles did you receive?',
             value: controller.bundles,
-            min: 1,
+            min: 0,
             onChanged: (value) =>
                 controller.change(() => controller.bundles = value),
           ),
           const SizedBox(height: 8),
           if (!open) Text(
             '${controller.bundles} bundles × 20 boxes = '
-            '${controller.bundles * 20} individual boxes',
+            '${controller.bundles * 20} individual boxes + ${controller.looseTotal} leftover boxes',
             style: theme.textTheme.bodySmall
                 ?.copyWith(fontWeight: FontWeight.w600),
           ),
@@ -479,6 +484,8 @@ class BundleContentsEditor extends StatelessWidget {
             min: 1,
             onChanged: (value) => controller.change(() => row.boxes = value),
           ),
+          const SizedBox(height: 8),
+          _CountField(label: 'Additional loose boxes of this size (optional)', value: row.looseBoxes, min: 0, onChanged: (value) => controller.change(() => row.looseBoxes = value)),
         ],
       ),
     );

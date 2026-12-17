@@ -350,7 +350,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
     final isNew = widget.bangle == null;
     final boxMode = _showBoxEditor;
     if (boxMode && _bundleMode) {
-      final problem = _bundle.validate(open: _openBundle);
+      final problem = _bundle.validate();
       if (problem != null) {
         _snack(problem);
         return;
@@ -400,16 +400,16 @@ class _AddEditScreenState extends State<AddEditScreen> {
                 : _size.value,
         // Box quantities are changed by the explicit box correction actions.
         sets: newBundleItem
-            ? (_openBundle ? _bundle.boxesPerBundle : _bundle.bundles * 20)
+            ? (_bundle.bundles * 20 + _bundle.looseTotal)
             : newBoxItem
-                ? (_wholeOnly ? 0 : _box.totalSets)
+                ? (_wholeOnly ? _box.setsPerBox : _box.totalSets)
                 : _boxManaged
                     ? _setsValue
                     : _setsValue,
         boxes: newBundleItem
-            ? (_openBundle ? 0 : _bundle.bundles)
+            ? _bundle.bundles
             : newBoxItem
-                ? _box.boxes
+                ? (_wholeOnly ? 0 : _box.boxes)
                 : _boxManaged
                     ? _boxesValue
                     : _boxesValue,
@@ -422,8 +422,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
         saved = b.copyWith(
           id: await DbHelper.instance.createBoxInventory(
             cover: b,
-            sealedBoxes: _openBundle ? 0 : _bundle.bundles,
-            openBundle: _openBundle,
+            sealedBoxes: _bundle.bundles,
+            looseVariants: _bundle.looseVariants(_color.value),
             variants: _bundle.toVariants(_color.value),
             isBundle: true,
           ),
@@ -432,7 +432,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
         saved = b.copyWith(
           id: await DbHelper.instance.createBoxInventory(
             cover: b,
-            sealedBoxes: _box.boxes,
+            sealedBoxes: _wholeOnly ? 0 : _box.boxes,
             variants: _box.toVariants(wholeOnly: _wholeOnly),
             wholeOnly: _wholeOnly,
           ),
@@ -621,7 +621,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
                                 style: theme.textTheme.bodySmall,
                               ),
                             ),
-                          if (widget.bangle == null)
+                          if (widget.bangle == null && !_bundleMode)
                             SwitchListTile(
                               title: Text(_bundleMode ? 'Open bundle (leftover boxes)' : 'Whole box only (no sets)'),
                               value: _bundleMode ? _openBundle : _wholeOnly,
@@ -648,7 +648,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
                             BundleContentsEditor(
                               controller: _bundle,
                               sizes: _sizes,
-                              open: _openBundle,
+                              open: false,
                             ),
                           ] else
                             BoxContentsEditor(
@@ -723,6 +723,9 @@ class _AddEditScreenState extends State<AddEditScreen> {
 
   Widget _boxSummary(ThemeData theme) {
     final inv = _inventory!;
+    if (inv.isWholeOnly) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Whole boxes by colour and size'), for (final v in inv.variants) Text('${v.color} ${v.size}: ${inv.availableFor(v)} boxes')]);
+    }
     if (inv.isBundle) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
