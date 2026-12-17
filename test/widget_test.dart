@@ -13,6 +13,7 @@ import 'package:bangle_stock/screens/staff/home_screen.dart';
 import 'package:bangle_stock/design/st_theme.dart';
 import 'package:bangle_stock/design/st_tokens.dart';
 import 'package:bangle_stock/widgets/sync_button.dart';
+import 'package:bangle_stock/widgets/bangle_card.dart';
 import 'package:bangle_stock/design/st_widgets.dart';
 import 'package:bangle_stock/services/bangle_embedding_service.dart';
 import 'package:bangle_stock/state/auth_session.dart';
@@ -71,6 +72,7 @@ void main() {
 
   setUp(() async {
     final db = await DbHelper.instance.db;
+    await db.delete('box_correction_outbox');
     await db.delete('box_sale_outbox');
     await db.delete('box_inventory');
     await db.delete('bangles');
@@ -553,6 +555,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
     expect(find.text('Change username'), findsOneWidget);
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 500)));
+    await tester.pump();
   });
 
   testWidgets('admin tabs and Staff Home fit at 360 dp with 1.3x text',
@@ -695,6 +700,8 @@ void main() {
       await DbHelper.instance.getAll();
       await tester.pump();
     });
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)));
     await tester.pumpAndSettle();
     final dropdown = find.byType(DropdownButton<String>);
     expect(tester.widget<DropdownButton<String>>(dropdown).value, kAllTypes);
@@ -735,6 +742,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(kAllTypes), findsNothing);
     expect(find.text('Churi'), findsWidgets);
+  });
+
+  testWidgets('staff box stock card expands all open and sealed contents',
+      (tester) async {
+    const red = BoxVariant(color: 'Red', size: "2'4", setsPerBox: 2);
+    const green = BoxVariant(color: 'Green', size: "2'6", setsPerBox: 1);
+    const inventory = BoxInventory(
+      id: 'test-box',
+      bangleId: 1,
+      sealedBoxes: 0,
+      configured: true,
+      variants: [red, green],
+      openBoxes: [
+        OpenStockBox(
+          id: 'open-box',
+          contents: [
+            BoxVariant(
+                color: 'Red', size: "2'4", setsPerBox: 0, remainingSets: 1),
+            BoxVariant(
+                color: 'Green', size: "2'6", setsPerBox: 0, remainingSets: 1),
+          ],
+        ),
+      ],
+    );
+    await tester.pumpWidget(MaterialApp(
+      theme: STTheme.light,
+      home: Scaffold(
+        body: BangleCard(
+          bangle: _seedItems().first,
+          boxInventory: inventory,
+        ),
+      ),
+    ));
+    expect(find.text('Sealed boxes: 0 · Open boxes: 1'), findsNothing);
+    await tester.tap(find.byType(BangleCard));
+    await tester.pump();
+    expect(find.text('Sealed boxes: 0 · Open boxes: 1'), findsOneWidget);
+    expect(find.text('Contents of each sealed box'), findsOneWidget);
+    expect(find.text('Open box 1'), findsOneWidget);
+    expect(find.text("1 × Red 2'4 left"), findsOneWidget);
+    expect(find.text("1 × Green 2'6 left"), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   test('custom values are trimmed, de-duplicated and case-insensitive', () {

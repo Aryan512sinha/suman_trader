@@ -59,6 +59,19 @@ void main() {
         created_at INTEGER NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0
       )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS box_correction_outbox(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_id TEXT NOT NULL UNIQUE,
+        box_inventory_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        color TEXT,
+        size TEXT,
+        box_id TEXT,
+        opened_sealed INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0
+      )''');
   }
 
   setUp(() async {

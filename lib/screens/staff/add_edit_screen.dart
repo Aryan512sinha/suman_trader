@@ -380,16 +380,16 @@ class _AddEditScreenState extends State<AddEditScreen> {
         // A mixed box shows "Multicolour" on the item card.
         color: newBoxItem ? _box.coverColor : _color.value,
         size: newBoxItem ? _box.coverSize : _size.value,
-        // Stock of a box item is changed only by sales, never by hand.
+        // Box quantities are changed by the explicit box correction actions.
         sets: newBoxItem
             ? _box.totalSets
             : _boxManaged
-                ? widget.bangle!.sets
+                ? _setsValue
                 : _setsValue,
         boxes: newBoxItem
             ? _box.boxes
             : _boxManaged
-                ? widget.bangle!.boxes
+                ? _boxesValue
                 : _boxesValue,
         createdAt: widget.bangle?.createdAt,
         addedBy: widget.bangle?.addedBy ?? widget.addedBy,
@@ -640,22 +640,151 @@ class _AddEditScreenState extends State<AddEditScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Stored in boxes', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 8),
         Text(
-            'Sealed boxes: ${inv.sealedBoxes}   •   Open boxes: ${inv.totalOpenBoxes}'),
-        const SizedBox(height: 8),
-        Text('One box contains:', style: theme.textTheme.bodySmall),
-        for (final v in inv.variants)
-          Text('${v.setsPerBox} × ${v.color} ${v.size}'),
-        const SizedBox(height: 8),
+          'Sealed boxes: ${inv.sealedBoxes} · Open boxes: ${inv.totalOpenBoxes}',
+          style: theme.textTheme.titleSmall,
+        ),
+        const SizedBox(height: 12),
+        Text('Sets in each sealed box', style: theme.textTheme.bodySmall),
+        for (final variant in inv.variants)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('${variant.color} · ${variant.size}'),
+                      Text(
+                        'Sealed: ${variant.setsPerBox * inv.sealedBoxes} · '
+                        'Open: ${inv.remainingFor(variant)}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Remove one ${variant.color} ${variant.size} set',
+                  onPressed: inv.availableFor(variant) == 0
+                      ? null
+                      : () => _adjustBoxStock(
+                            'remove_set',
+                            color: variant.color,
+                            size: variant.size,
+                          ),
+                  icon: const Icon(Icons.remove_circle_outline),
+                ),
+                IconButton(
+                  tooltip: 'Add one ${variant.color} ${variant.size} set',
+                  onPressed: inv.sealedBoxes + inv.totalOpenBoxes == 0
+                      ? null
+                      : () => _adjustBoxStock(
+                            'add_set',
+                            color: variant.color,
+                            size: variant.size,
+                          ),
+                  icon: const Icon(Icons.add_circle_outline),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () => _adjustBoxStock('add_box'),
+          icon: const Icon(Icons.add_box_outlined),
+          label: const Text('Add one sealed box'),
+        ),
+        OutlinedButton.icon(
+          onPressed: inv.sealedBoxes + inv.totalOpenBoxes == 0
+              ? null
+              : () => _adjustBoxStock('remove_box'),
+          icon: const Icon(Icons.delete_outline),
+          label: const Text('Remove one whole box'),
+          style: OutlinedButton.styleFrom(foregroundColor: STTokens.danger),
+        ),
+        const SizedBox(height: 4),
         Text(
-          'Stock reduces automatically when the admin sells. '
-          'Adding more boxes to this item is not available yet.',
+          'Set changes update the first open box containing that variant. '
+          'If none is open, a sealed box is opened first.',
           style: theme.textTheme.bodySmall,
         ),
       ],
     );
+  }
+
+  Future<void> _adjustBoxStock(
+    String action, {
+    String? color,
+    String? size,
+  }) async {
+    final isRemoval = action.startsWith('remove_');
+    final subject = action == 'remove_box'
+        ? 'the first open box and all sets left in it, or one sealed box if none is open'
+        : 'one $color $size set from the first open box containing it';
+    if (isRemoval) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(
+              action == 'remove_box' ? 'Remove a whole box?' : 'Remove a set?'),
+          content: Text('This removes $subject from stock.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: STTokens.danger,
+                foregroundColor: STTokens.surface,
+              ),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Remove'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+
+    final wasDirty = _dirty;
+    try {
+      final inventory = await DbHelper.instance.adjustBoxStock(
+        bangleId: widget.bangle!.id!,
+        action: action,
+        color: color,
+        size: size,
+      );
+      final updated = await DbHelper.instance.getStockItem(widget.bangle!.id!);
+      if (updated == null) {
+        throw StateError('Updated stock item was not found.');
+      }
+      if (!mounted) return;
+      setState(() {
+        _inventory = inventory;
+        _setsController.text = updated.sets.toString();
+        _boxesController.text = updated.boxes.toString();
+        if (!wasDirty) _initialSignature = _signature;
+      });
+
+      if (Supabase.instance.isInitialized &&
+          Supabase.instance.client.auth.currentUser != null) {
+        try {
+          final result = await SyncService.instance.sync();
+          if (!result.isOk && mounted) {
+            _snack(
+                'Stock updated on this phone; sync is pending. ${result.message}');
+          }
+        } catch (error) {
+          _snack('Stock updated on this phone; cloud sync failed: $error');
+        }
+      } else {
+        _snack('Stock updated on this phone. Sync when signed in.');
+      }
+    } catch (error) {
+      _snack('Could not update box stock: $error');
+    }
   }
 
   Widget _customField(String kind) {

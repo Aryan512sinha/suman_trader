@@ -47,12 +47,16 @@ The base SQL, row-level security policies, and RPCs are in [supabase/schema.sql]
 5. [Wholesalers, billing, and payments](supabase/migrations/20261211_wholesalers_bills_payments.sql)
 6. [Wholesaler opening due](supabase/migrations/20261212_wholesalers_opening_due.sql)
 7. [Wholesaler expected pay date](supabase/migrations/20261213_wholesalers_expected_pay_date.sql)
+8. [Lock wholesaler identity fields](supabase/migrations/20261213165005_lock_wholesaler_fields.sql)
+9. [Restrict staff stock sales](supabase/migrations/20261213165006_restrict_staff_sales.sql)
+10. [Manage staff profiles](supabase/migrations/20261213165007_manage_staff_profiles.sql)
+11. [Allow staff box corrections](supabase/migrations/20261216_staff_box_corrections.sql)
 
 Supabase Auth maps usernames to `username@sumantraders.app`. The corresponding account needs a `profiles` row with its assigned role.
 
 ## Local data and sync
 
-- SQLite stores data in `bangles.db`. Schema version **20** adds indexes for billing and Income queries and tracks bills that need a receipt repaired.
+- SQLite stores data in `bangles.db`. Schema version **22** adds indexes for billing and Income queries, tracks bills that need a receipt repaired, and queues box-stock corrections until sync.
 - Stock and billing edits are marked dirty locally. Stock sales use local outbox tables. The sync button starts cloud sync, and pull-to-refresh shows local data first while sync runs in the background. Admin billing sync pushes and pulls wholesalers, bills, bill items, and payments in dependency order and preserves pending local edits.
 - Bangles and billing pull incrementally. Box inventory uses a paginated full pull and skips writes for matching local rows. Stock photos download on demand and are cached on the device.
 

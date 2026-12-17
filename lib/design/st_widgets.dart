@@ -578,6 +578,8 @@ class STStockCard extends StatelessWidget {
     this.status,
     this.matchLabel,
     this.detail,
+    this.trailingAction,
+    this.expandedContent,
     this.onTap,
     this.onSell,
     this.showSell = true,
@@ -592,6 +594,8 @@ class STStockCard extends StatelessWidget {
   final STStatus? status;
   final String? matchLabel;
   final String? detail;
+  final Widget? trailingAction;
+  final Widget? expandedContent;
   final VoidCallback? onTap;
   final VoidCallback? onSell;
   final bool showSell;
@@ -715,7 +719,7 @@ class STStockCard extends StatelessWidget {
                           FittedBox(fit: BoxFit.scaleDown, child: badge),
                         if (detail case final detail?)
                           Text(detail,
-                              maxLines: 2,
+                              maxLines: 3,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                   color: STTokens.inkSoft,
@@ -724,6 +728,7 @@ class STStockCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (!narrow && trailingAction != null) trailingAction!,
                   if (!narrow && showSell) ...[
                     const SizedBox(width: STTokens.space8),
                     sell
@@ -735,7 +740,17 @@ class STStockCard extends StatelessWidget {
                     style: const TextStyle(
                         height: 1, fontSize: STTokens.stockSubtitleSize)),
               if (narrow)
-                Row(children: [Expanded(child: counts), if (showSell) sell]),
+                Row(children: [
+                  Expanded(child: counts),
+                  if (trailingAction != null) trailingAction!,
+                  if (showSell) sell,
+                ]),
+              if (expandedContent != null) ...[
+                const SizedBox(height: STTokens.space12),
+                const Divider(height: 1),
+                const SizedBox(height: STTokens.space8),
+                expandedContent!,
+              ],
             ],
           );
         },

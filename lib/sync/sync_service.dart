@@ -718,6 +718,68 @@ class SyncService {
   }
 
   Future<void> pushBoxInventory(SupabaseClient client, Database db) async {
+    final pendingGroups = await db.rawQuery('''
+      SELECT DISTINCT x.*, b.remote_id AS bangle_remote_id
+      FROM box_inventory x
+      JOIN bangles b ON b.id = x.bangle_id
+      WHERE x.is_deleted = 0 AND (
+        EXISTS (SELECT 1 FROM box_sale_outbox o WHERE o.box_inventory_id = x.id)
+        OR EXISTS (
+          SELECT 1 FROM box_correction_outbox o WHERE o.box_inventory_id = x.id
+        )
+      )
+    ''');
+    for (final group in pendingGroups) {
+      final parent = group['bangle_remote_id'] as String?;
+      if (parent == null || parent.isEmpty) continue;
+      try {
+        final cloud = await client
+            .from('box_inventory')
+            .select('id')
+            .eq('bangle_id', parent)
+            .maybeSingle();
+        if (cloud != null) continue;
+
+        final remoteId = (group['remote_id'] as String?)?.isNotEmpty == true
+            ? group['remote_id'] as String
+            : _uuidV4();
+        await client.from('box_inventory').upsert({
+          'id': remoteId,
+          'bangle_id': parent,
+          'sealed_boxes': group['sealed_boxes'],
+          'configured': group['configured'] == 1,
+          'recipe': jsonDecode(group['recipe_json'] as String),
+          'open_boxes': jsonDecode(group['open_boxes_json'] as String),
+          'updated_at':
+              DateTime.fromMillisecondsSinceEpoch(group['updated_at'] as int)
+                  .toUtc()
+                  .toIso8601String(),
+        }, onConflict: 'bangle_id');
+        await db.transaction((txn) async {
+          await txn.delete(
+            'box_sale_outbox',
+            where: 'box_inventory_id = ?',
+            whereArgs: [group['id']],
+          );
+          await txn.delete(
+            'box_correction_outbox',
+            where: 'box_inventory_id = ?',
+            whereArgs: [group['id']],
+          );
+          await txn.update(
+            'box_inventory',
+            {'remote_id': remoteId, 'is_dirty': 0},
+            where: 'id = ? AND updated_at = ?',
+            whereArgs: [group['id'], group['updated_at']],
+          );
+        });
+      } catch (error) {
+        debugPrint(
+            '[sync] initial box_inventory ${group['id']} upload failed: $error');
+        rethrow;
+      }
+    }
+
     final groups = await db.rawQuery('''
       SELECT x.*, b.remote_id AS bangle_remote_id
       FROM box_inventory x
@@ -725,6 +787,9 @@ class SyncService {
       WHERE x.is_dirty = 1 AND x.is_deleted = 0
         AND NOT EXISTS (
           SELECT 1 FROM box_sale_outbox o WHERE o.box_inventory_id = x.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM box_correction_outbox o WHERE o.box_inventory_id = x.id
         )
     ''');
 
@@ -863,6 +928,81 @@ class SyncService {
       }
     }
     await _replayBoxSaleOutbox(client, db);
+    await _replayBoxCorrectionOutbox(client, db);
+  }
+
+  Future<void> _replayBoxCorrectionOutbox(
+    SupabaseClient client,
+    Database db,
+  ) async {
+    final corrections = await db.rawQuery('''
+      SELECT o.*, x.updated_at AS box_updated_at,
+             b.remote_id AS bangle_remote_id, b.updated_at AS bangle_updated_at
+      FROM box_correction_outbox o
+      JOIN box_inventory x ON x.id = o.box_inventory_id
+      JOIN bangles b ON b.id = x.bangle_id
+      ORDER BY o.created_at, o.id
+    ''');
+    for (final correction in corrections) {
+      try {
+        final bangleRemoteId = correction['bangle_remote_id'] as String?;
+        if (bangleRemoteId == null || bangleRemoteId.isEmpty) {
+          throw StateError(
+              'Cannot sync a box correction without its stock ID.');
+        }
+        await client.rpc('correct_box_stock', params: {
+          'p_operation_id': correction['operation_id'],
+          'p_bangle_id': bangleRemoteId,
+          'p_action': correction['action'],
+          'p_color': correction['color'],
+          'p_size': correction['size'],
+          'p_box_id': correction['box_id'],
+          'p_open_sealed': correction['opened_sealed'] == 1,
+        });
+        await db.delete(
+          'box_correction_outbox',
+          where: 'id = ?',
+          whereArgs: [correction['id']],
+        );
+        final pending = Sqflite.firstIntValue(await db.rawQuery(
+              '''
+              SELECT
+                (SELECT COUNT(*) FROM box_sale_outbox WHERE box_inventory_id = ?) +
+                (SELECT COUNT(*) FROM box_correction_outbox WHERE box_inventory_id = ?)
+              ''',
+              [correction['box_inventory_id'], correction['box_inventory_id']],
+            )) ??
+            0;
+        if (pending == 0) {
+          await db.update(
+            'box_inventory',
+            {'is_dirty': 0},
+            where: 'id = ? AND updated_at = ?',
+            whereArgs: [
+              correction['box_inventory_id'],
+              correction['box_updated_at']
+            ],
+          );
+          await db.update(
+            'bangles',
+            {'is_dirty': 0},
+            where: 'remote_id = ? AND updated_at = ?',
+            whereArgs: [
+              bangleRemoteId,
+              correction['bangle_updated_at'],
+            ],
+          );
+        }
+      } catch (error) {
+        await db.update(
+          'box_correction_outbox',
+          {'attempts': (correction['attempts'] as int? ?? 0) + 1},
+          where: 'id = ?',
+          whereArgs: [correction['id']],
+        );
+        rethrow;
+      }
+    }
   }
 
   Future<void> _replayBoxSaleOutbox(
@@ -1257,8 +1397,12 @@ class SyncService {
           if (values['deleted_at'] != null) continue;
           // A prior pull may have saved the wholesaler before its bill picker entry failed.
           final linked = await db.query('bill_customers',
-              where: 'wholesaler_id = ?', whereArgs: [existing.single['id']], limit: 1);
-          if (linked.isNotEmpty && ['name','firm_name','gst_no','phone','address'].every((key) => linked.single[key] == values[key])) continue;
+              where: 'wholesaler_id = ?',
+              whereArgs: [existing.single['id']],
+              limit: 1);
+          if (linked.isNotEmpty &&
+              ['name', 'firm_name', 'gst_no', 'phone', 'address']
+                  .every((key) => linked.single[key] == values[key])) continue;
         }
         final int localId;
         if (existing.isEmpty) {
@@ -1765,7 +1909,10 @@ class SyncService {
     final c = Sqflite.firstIntValue(
             await db.rawQuery('SELECT COUNT(*) FROM box_sale_outbox')) ??
         0;
-    return a + b + c;
+    final d = Sqflite.firstIntValue(
+            await db.rawQuery('SELECT COUNT(*) FROM box_correction_outbox')) ??
+        0;
+    return a + b + c + d;
   }
 
   Future<Map<String, int>> _pendingStockDelta(

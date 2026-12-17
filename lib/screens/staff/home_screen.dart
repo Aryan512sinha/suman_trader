@@ -7,6 +7,7 @@ import 'package:shimmer/shimmer.dart';
 import '../../constants.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
+import '../../models/box_inventory.dart';
 import '../../state/auth_session.dart';
 import '../../state/stock_store.dart';
 import '../../design/st_tokens.dart';
@@ -46,6 +47,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   // Derived values are refreshed only when data or filters change, never in build().
   List<Bangle> _visible = [];
+  Map<int, BoxInventory> _boxInventories = {};
   StockSummary _summary =
       const StockSummary(itemCount: 0, totalQuantity: 0, lowCount: 0);
   List<String> _colorOptions = const ['All'];
@@ -104,7 +106,9 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _loadInitial() async {
     final data = await DbHelper.instance.getAll(includeEmbeddings: false);
+    final inventories = await DbHelper.instance.getBoxInventories();
     if (!mounted) return;
+    _boxInventories = inventories;
     if (_loading &&
         data.isNotEmpty &&
         !MediaQuery.disableAnimationsOf(context)) {
@@ -119,7 +123,7 @@ class _HomeScreenState extends State<HomeScreen>
       bangle = await DbHelper.instance.getStockItem(bangle.id!);
       if (bangle == null || !mounted) return;
     }
-    final saved = await Navigator.push<Bangle?>(
+    await Navigator.push<Bangle?>(
       context,
       MaterialPageRoute(
         builder: (_) => AddEditScreen(
@@ -128,8 +132,10 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       ),
     );
-    if (saved == null || !mounted) return;
-    _stock.upsert(saved);
+    if (!mounted) return;
+    final data = await DbHelper.instance.getAll(includeEmbeddings: false);
+    _boxInventories = await DbHelper.instance.getBoxInventories();
+    if (mounted) _stock.replaceAll(data);
   }
 
   Future<void> _delete(Bangle b) async {
@@ -443,14 +449,15 @@ class _HomeScreenState extends State<HomeScreen>
       ),
       child: BangleCard(
         bangle: b,
+        boxInventory: _boxInventories[b.id],
         matchScore: score,
         heroTag: 'bangle-image-${b.id ?? 'new'}',
         onTap: () => _openForm(b),
         showSell: false,
         detail: [
-          if (b.id != null) 'Code #${b.id}',
           if (b.description.trim().isNotEmpty) b.description.trim(),
-        ].join(' · '),
+          if (b.id != null) 'Code #${b.id}',
+        ].join('\n'),
       ),
     );
   }

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../constants.dart';
 import '../../db/db_helper.dart';
 import '../../models/bangle.dart';
+import '../../models/box_inventory.dart';
 import '../../design/st_widgets.dart';
 import '../../sync/sync_reload_mixin.dart';
 import '../../sync/sync_service.dart';
@@ -24,6 +25,7 @@ class AdminInventoryScreen extends StatefulWidget {
 class _AdminInventoryScreenState extends State<AdminInventoryScreen>
     with SyncAndReloadMixin<AdminInventoryScreen> {
   List<Bangle> _items = [];
+  Map<int, BoxInventory> _boxInventories = {};
   Map<String, String> _staffNames = {};
   final TextEditingController _searchController = TextEditingController();
   String _selectedType = kAllTypes;
@@ -72,6 +74,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
     try {
       final load = Stopwatch()..start();
       final items = await DbHelper.instance.getAll(includeEmbeddings: false);
+      final boxInventories = await DbHelper.instance.getBoxInventories();
       if (mounted) {
         if (_loading) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -81,6 +84,7 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
         }
         setState(() {
           _items = items;
+          _boxInventories = boxInventories;
           _loadError = null;
         });
       }
@@ -187,14 +191,17 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
               padding: const EdgeInsets.only(bottom: 8),
               child: BangleCard(
                 bangle: item,
+                boxInventory: _boxInventories[item.id],
                 onSell: () => _startBill(item),
                 matchScore: scores[item.id],
                 detail: [
-                  if (item.id != null) 'Code #${item.id}',
                   if (item.description.trim().isNotEmpty)
                     item.description.trim(),
-                  'Added by ${_staffNames[item.addedBy] ?? 'Unknown staff'}',
-                ].join(' · '),
+                  [
+                    if (item.id != null) 'Code #${item.id}',
+                    'Added by ${_staffNames[item.addedBy] ?? 'Unknown staff'}',
+                  ].join(' · '),
+                ].where((value) => value.isNotEmpty).join('\n'),
               ),
             );
           },

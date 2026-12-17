@@ -174,4 +174,91 @@ void main() {
       isEmpty,
     );
   });
+
+  test('box corrections update one open box first and queue sync details',
+      () async {
+    const red = BoxVariant(color: 'Red', size: "2'4", setsPerBox: 2);
+    const green = BoxVariant(color: 'Green', size: "2'6", setsPerBox: 1);
+    final stockId = await DbHelper.instance.createBoxInventory(
+      cover: Bangle(
+        imagePath: '',
+        description: 'Correction test box',
+        color: 'Multicolour',
+        size: red.size,
+      ),
+      sealedBoxes: 2,
+      variants: [red, green],
+    );
+    final db = await DbHelper.instance.db;
+
+    var inventory = await DbHelper.instance.adjustBoxStock(
+      bangleId: stockId,
+      action: 'remove_set',
+      color: red.color,
+      size: red.size,
+    );
+    expect(inventory.sealedBoxes, 1);
+    expect(inventory.totalOpenBoxes, 1);
+    expect(inventory.remainingFor(red), 1);
+    expect(inventory.remainingFor(green), 1);
+    expect((await DbHelper.instance.getStockItem(stockId))?.sets, 5);
+
+    final firstCorrection = (await db.query('box_correction_outbox')).single;
+    expect(firstCorrection['action'], 'remove_set');
+    expect(firstCorrection['opened_sealed'], 1);
+    final openedBoxId = firstCorrection['box_id'];
+
+    inventory = await DbHelper.instance.adjustBoxStock(
+      bangleId: stockId,
+      action: 'add_set',
+      color: red.color,
+      size: red.size,
+    );
+    expect(inventory.remainingFor(red), 2);
+    expect(inventory.sealedBoxes, 1);
+    final secondCorrection = (await db.query(
+      'box_correction_outbox',
+      orderBy: 'id DESC',
+      limit: 1,
+    ))
+        .single;
+    expect(secondCorrection['opened_sealed'], 0);
+    expect(secondCorrection['box_id'], openedBoxId);
+
+    inventory = await DbHelper.instance.adjustBoxStock(
+      bangleId: stockId,
+      action: 'remove_box',
+    );
+    expect(inventory.totalOpenBoxes, 0);
+    expect(inventory.sealedBoxes, 1);
+    expect((await DbHelper.instance.getStockItem(stockId))?.sets, 3);
+    expect((await DbHelper.instance.getStockItem(stockId))?.boxes, 1);
+  });
+
+  test('whole-box correction removes a sealed box and its recipe sets',
+      () async {
+    const red = BoxVariant(color: 'Red', size: "2'4", setsPerBox: 2);
+    const green = BoxVariant(color: 'Green', size: "2'6", setsPerBox: 1);
+    final stockId = await DbHelper.instance.createBoxInventory(
+      cover: Bangle(
+        imagePath: '',
+        description: 'Sealed correction test',
+        color: 'Multicolour',
+        size: red.size,
+      ),
+      sealedBoxes: 1,
+      variants: [red, green],
+    );
+
+    final inventory = await DbHelper.instance.adjustBoxStock(
+      bangleId: stockId,
+      action: 'remove_box',
+    );
+
+    expect(inventory.sealedBoxes, 0);
+    expect(inventory.totalOpenBoxes, 0);
+    final updated = await DbHelper.instance.getStockItem(stockId);
+    expect(updated?.sets, 0);
+    expect(updated?.boxes, 0);
+  });
 }
