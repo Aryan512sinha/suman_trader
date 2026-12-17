@@ -347,6 +347,14 @@ class _AdminIncomeScreenState extends State<AdminIncomeScreen>
                                 style: const TextStyle(
                                     color: STTokens.inkSoft,
                                     fontSize: STTokens.stockSubtitleSize)),
+                            Text(
+                                DateFormat('dd/MM/yyyy').format(kolkataDate(
+                                    DateTime.fromMillisecondsSinceEpoch(
+                                        payment['paid_on'] as int,
+                                        isUtc: true))),
+                                style: const TextStyle(
+                                    color: STTokens.inkSoft,
+                                    fontSize: STTokens.stockSubtitleSize)),
                             if (payment['variants'] case final String variants)
                               Text(variants,
                                   style: const TextStyle(

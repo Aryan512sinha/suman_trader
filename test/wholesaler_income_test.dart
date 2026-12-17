@@ -232,6 +232,7 @@ void main() {
         await DbHelper.instance.getIncomeTransactions(date, IncomePeriod.day);
     expect(transactions.single['bill_id'], id);
     expect(transactions.single['amount'], 10000);
+    expect(transactions.single['paid_on'], bill['created_at']);
     expect(await db.query('payments'), isEmpty);
   });
 

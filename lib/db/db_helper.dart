@@ -639,6 +639,7 @@ class DbHelper {
   ) async =>
       (await db).rawQuery('''
     SELECT receipt.amount, receipt.mode, receipt.bill_id, receipt.customer,
+           receipt.paid_on,
            (SELECT GROUP_CONCAT(variant, ' • ') FROM (
               SELECT TRIM(COALESCE(i.color, '') || ' ' || COALESCE(i.size, '')) AS variant
               FROM local_bill_items i

@@ -31,6 +31,8 @@ const List<String> kBangleTypes = [
   'Lathi',
   'Pola',
   'Metal',
+  'Brass Metal',
+  'Handkerchief',
   'Sankha',
   'Ship Chura',
   'Others',
