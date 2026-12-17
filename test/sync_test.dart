@@ -19,6 +19,7 @@ void main() {
   late HttpServer server;
   bool failUpsert = false;
   bool returnEmptyParents = false;
+  Map<String, dynamic>? latestBoxPayload;
 
   Future<void> createTables(Database db) async {
     await db.execute('''
@@ -41,6 +42,7 @@ void main() {
         configured INTEGER NOT NULL DEFAULT 0,
         recipe_json TEXT NOT NULL DEFAULT '[]',
         open_boxes_json TEXT NOT NULL DEFAULT '[]',
+        is_bundle INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL,
         is_dirty INTEGER NOT NULL DEFAULT 1,
         is_deleted INTEGER NOT NULL DEFAULT 0
@@ -77,6 +79,7 @@ void main() {
   setUp(() async {
     failUpsert = false;
     returnEmptyParents = false;
+    latestBoxPayload = null;
     db = await databaseFactory.openDatabase(':memory:');
     await createTables(db);
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -112,6 +115,8 @@ void main() {
           req.response.statusCode = 500;
           await req.response.close();
         } else {
+          latestBoxPayload = jsonDecode(await utf8.decoder.bind(req).join())
+              as Map<String, dynamic>;
           req.response.add(utf8.encode(jsonEncode([
             {'id': 'new-remote-id'}
           ])));
@@ -427,6 +432,50 @@ void main() {
       where: 'is_dirty = 1',
     );
     expect(dirtyBoxes.isEmpty, isTrue);
+  });
+
+  test('bundle flag and per-size box counts are included in sync payload',
+      () async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.insert('bangles', {
+      'id': 1,
+      'remote_id': 'bundle-parent',
+      'is_deleted': 0,
+      'is_dirty': 0,
+      'updated_at': now,
+    });
+    await db.insert('box_inventory', {
+      'id': 'bundle-stock',
+      'bangle_id': 1,
+      'remote_id': null,
+      'sealed_boxes': 1,
+      'configured': 1,
+      'is_bundle': 1,
+      'recipe_json': jsonEncode([
+        {
+          'color': 'Red',
+          'size': "2'4",
+          'sets_per_box': 0,
+          'boxes_per_bundle': 5,
+        },
+        {
+          'color': 'Red',
+          'size': "2'6",
+          'sets_per_box': 0,
+          'boxes_per_bundle': 15,
+        },
+      ]),
+      'open_boxes_json': '[]',
+      'updated_at': now,
+      'is_dirty': 1,
+      'is_deleted': 0,
+    });
+
+    await SyncService.instance.pushBoxInventory(client, db);
+
+    expect(latestBoxPayload?['is_bundle'], isTrue);
+    expect(latestBoxPayload?['recipe'], hasLength(2));
+    expect(latestBoxPayload?['recipe'][0]['boxes_per_bundle'], 5);
   });
 
   test('classifyError host lookup is Offline', () {

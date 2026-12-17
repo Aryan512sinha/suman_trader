@@ -580,6 +580,10 @@ class STStockCard extends StatelessWidget {
     this.detail,
     this.trailingAction,
     this.expandedContent,
+    this.setsLabel = 'set',
+    this.setsPluralLabel = 'sets',
+    this.boxesLabel = 'box',
+    this.boxesPluralLabel = 'boxes',
     this.onTap,
     this.onSell,
     this.showSell = true,
@@ -596,6 +600,10 @@ class STStockCard extends StatelessWidget {
   final String? detail;
   final Widget? trailingAction;
   final Widget? expandedContent;
+  final String setsLabel;
+  final String setsPluralLabel;
+  final String boxesLabel;
+  final String boxesPluralLabel;
   final VoidCallback? onTap;
   final VoidCallback? onSell;
   final bool showSell;
@@ -645,9 +653,9 @@ class STStockCard extends StatelessWidget {
       fit: BoxFit.scaleDown,
       alignment: Alignment.centerLeft,
       child: Row(children: [
-        STQty(value: sets, one: 'set', many: 'sets'),
+        STQty(value: sets, one: setsLabel, many: setsPluralLabel),
         const SizedBox(width: STTokens.space16),
-        STQty(value: boxes, one: 'box', many: 'boxes'),
+        STQty(value: boxes, one: boxesLabel, many: boxesPluralLabel),
       ]),
     );
     final sell = SizedBox(

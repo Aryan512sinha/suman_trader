@@ -290,7 +290,10 @@ class BillPdfService {
     final boxes = _number(item['boxes']).toInt();
     final values = <String>[];
     if (sets > 0) values.add('$sets sets');
-    if (boxes > 0) values.add('$boxes box${boxes == 1 ? '' : 'es'}');
+    if (boxes > 0) {
+      final unit = _text(item['unit']) == 'bundle' ? 'bundles' : 'boxes';
+      values.add('$boxes $unit');
+    }
     return values.isEmpty
         ? '${_number(item['quantity']).toInt()} ${_text(item['unit'])}'
         : values.join(' + ');

@@ -52,6 +52,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   late final ValueNotifier<String?> _imagePath;
   late final ValueNotifier<List<double>?> _imageEmbedding;
   late final BoxContentsController _box;
+  late final BundleContentsController _bundle;
 
   List<String> _savedColors = [];
   List<String> _savedSizes = [];
@@ -64,6 +65,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   bool _saving = false;
   bool _processingPhoto = false;
   bool _popCommitted = false;
+  bool _bundleMode = false;
 
   /// Old box stock that has no contents recorded yet.
   bool _configureLegacyBoxes = false;
@@ -80,7 +82,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
 
   String get _signature =>
       '${_imagePath.value ?? ''}|${_desc.text}|${_setsText.value}|${_boxesText.value}|'
-      '${_type.value}|${_color.value}|${_size.value}|${_box.signature}';
+      '${_type.value}|${_color.value}|${_size.value}|${_box.signature}|'
+      '$_bundleMode|${_bundle.signature}';
 
   bool get _dirty => !_saving && _signature != _initialSignature;
 
@@ -113,6 +116,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
     _setsText = ValueNotifier<String>(_setsController.text);
     _boxesText = ValueNotifier<String>(_boxesController.text);
     _box = BoxContentsController(color: _color.value, size: _size.value);
+    _bundle = BundleContentsController(size: _size.value);
     _initialSignature = _signature;
     _setsController.addListener(_syncSets);
     _boxesController.addListener(_syncBoxes);
@@ -139,6 +143,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
     _setsController.dispose();
     _boxesController.dispose();
     _box.dispose();
+    _bundle.dispose();
     _customInput.dispose();
     _customFocus.dispose();
     _type.dispose();
@@ -342,7 +347,13 @@ class _AddEditScreenState extends State<AddEditScreen> {
 
     final isNew = widget.bangle == null;
     final boxMode = _showBoxEditor;
-    if (boxMode) {
+    if (boxMode && _bundleMode) {
+      final problem = _bundle.validate();
+      if (problem != null) {
+        _snack(problem);
+        return;
+      }
+    } else if (boxMode) {
       final problem = _box.validate(needBoxes: !_configureLegacyBoxes);
       if (problem != null) {
         _snack(problem);
@@ -367,7 +378,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
     try {
       final embedding = _imageEmbedding.value ??
           await BangleEmbeddingService.instance.embedFile(path);
-      final newBoxItem = isNew && boxMode;
+      final newBundleItem = isNew && boxMode && _bundleMode;
+      final newBoxItem = isNew && boxMode && !_bundleMode;
       final b = Bangle(
         id: widget.bangle?.id,
         imagePath: path,
@@ -379,24 +391,41 @@ class _AddEditScreenState extends State<AddEditScreen> {
         description: _desc.text.trim(),
         // A mixed box shows "Multicolour" on the item card.
         color: newBoxItem ? _box.coverColor : _color.value,
-        size: newBoxItem ? _box.coverSize : _size.value,
+        size: newBundleItem
+            ? 'Bundle of 20'
+            : newBoxItem
+                ? _box.coverSize
+                : _size.value,
         // Box quantities are changed by the explicit box correction actions.
-        sets: newBoxItem
-            ? _box.totalSets
-            : _boxManaged
-                ? _setsValue
-                : _setsValue,
-        boxes: newBoxItem
-            ? _box.boxes
-            : _boxManaged
-                ? _boxesValue
-                : _boxesValue,
+        sets: newBundleItem
+            ? _bundle.bundles * 20
+            : newBoxItem
+                ? _box.totalSets
+                : _boxManaged
+                    ? _setsValue
+                    : _setsValue,
+        boxes: newBundleItem
+            ? _bundle.bundles
+            : newBoxItem
+                ? _box.boxes
+                : _boxManaged
+                    ? _boxesValue
+                    : _boxesValue,
         createdAt: widget.bangle?.createdAt,
         addedBy: widget.bangle?.addedBy ?? widget.addedBy,
       );
 
       late final Bangle saved;
-      if (newBoxItem) {
+      if (newBundleItem) {
+        saved = b.copyWith(
+          id: await DbHelper.instance.createBoxInventory(
+            cover: b,
+            sealedBoxes: _bundle.bundles,
+            variants: _bundle.toVariants(_color.value),
+            isBundle: true,
+          ),
+        );
+      } else if (newBoxItem) {
         saved = b.copyWith(
           id: await DbHelper.instance.createBoxInventory(
             cover: b,
@@ -512,6 +541,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
                         const SizedBox(height: 8),
                         DropdownButtonFormField<String>(
                           initialValue: _type.value,
+                          isExpanded: true,
                           items: [
                             for (final type in kBangleTypes)
                               DropdownMenuItem(
@@ -557,6 +587,27 @@ class _AddEditScreenState extends State<AddEditScreen> {
                       title: 'Stock',
                       children: [
                         if (_showBoxEditor) ...[
+                          if (widget.bangle == null) ...[
+                            Text('Add stock as',
+                                style: theme.textTheme.bodySmall),
+                            const SizedBox(height: 8),
+                            SegmentedButton<bool>(
+                              segments: const [
+                                ButtonSegment(
+                                  value: false,
+                                  label: Text('Standard box'),
+                                ),
+                                ButtonSegment(
+                                  value: true,
+                                  label: Text('20-box bundle'),
+                                ),
+                              ],
+                              selected: {_bundleMode},
+                              onSelectionChanged: (selection) =>
+                                  setState(() => _bundleMode = selection.first),
+                            ),
+                            const SizedBox(height: 16),
+                          ],
                           if (_configureLegacyBoxes)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 12),
@@ -566,12 +617,33 @@ class _AddEditScreenState extends State<AddEditScreen> {
                                 style: theme.textTheme.bodySmall,
                               ),
                             ),
-                          BoxContentsEditor(
-                            controller: _box,
-                            colors: _colors,
-                            sizes: _sizes,
-                            showBoxCount: !_configureLegacyBoxes,
-                          ),
+                          if (_bundleMode) ...[
+                            Text('Colour for all 20 boxes',
+                                style: theme.textTheme.bodySmall),
+                            const SizedBox(height: 8),
+                            _OptionChips(
+                              value: _color,
+                              options: _colors,
+                              presets: kColors,
+                              showDots: true,
+                              onCustom: () => _startCustom('color'),
+                              onRemove: (value) =>
+                                  _removeSuggestion('color', value),
+                            ),
+                            if (_editingOption == 'color')
+                              _customField('color'),
+                            const SizedBox(height: 16),
+                            BundleContentsEditor(
+                              controller: _bundle,
+                              sizes: _sizes,
+                            ),
+                          ] else
+                            BoxContentsEditor(
+                              controller: _box,
+                              colors: _colors,
+                              sizes: _sizes,
+                              showBoxCount: !_configureLegacyBoxes,
+                            ),
                         ] else if (_boxManaged)
                           _boxSummary(theme)
                         else ...[
@@ -637,6 +709,34 @@ class _AddEditScreenState extends State<AddEditScreen> {
 
   Widget _boxSummary(ThemeData theme) {
     final inv = _inventory!;
+    if (inv.isBundle) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Sealed bundles: ${inv.sealedBoxes} · Open bundles: ${inv.totalOpenBoxes}',
+            style: theme.textTheme.titleSmall,
+          ),
+          const SizedBox(height: 12),
+          for (final variant in inv.variants)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                '${variant.color} · ${variant.size}: '
+                '${variant.boxesPerBundle * inv.sealedBoxes} boxes sealed · '
+                '${inv.remainingFor(variant)} boxes total in stock',
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          for (var index = 0; index < inv.openBoxes.length; index++)
+            Text(
+              'Open bundle ${index + 1}: '
+              '${inv.openBoxes[index].contents.map((variant) => '${variant.remainingSets ?? 0} ${variant.color} ${variant.size} boxes left').join(', ')}',
+              style: theme.textTheme.bodySmall,
+            ),
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

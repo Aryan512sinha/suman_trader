@@ -3,6 +3,11 @@ import 'package:bangle_stock/db/db_helper.dart';
 import 'package:bangle_stock/models/bangle.dart';
 import 'package:bangle_stock/models/box_inventory.dart';
 import 'package:bangle_stock/models/shop_profile.dart';
+import 'package:bangle_stock/design/st_theme.dart';
+import 'package:bangle_stock/screens/staff/add_edit_screen.dart';
+import 'package:bangle_stock/widgets/bangle_card.dart';
+import 'package:bangle_stock/widgets/box_contents_editor.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -39,6 +44,111 @@ void main() {
     await repository.saveShopProfile(profile);
 
     expect((await repository.getShopProfile())?.email, profile.email);
+  });
+
+  test('bundle size mix stays at 20 boxes and repeats per bundle', () {
+    final controller = BundleContentsController(size: "2'4")..bundles = 3;
+    expect(controller.validate(), isNull);
+    controller.addRow();
+    expect(controller.boxesPerBundle, 20);
+    expect(
+        controller.validate(), 'Each size can only appear once in the bundle.');
+    controller.change(() {
+      controller.rows[0].boxes = 12;
+      controller.rows[1]
+        ..size = "2'6"
+        ..boxes = 8;
+    });
+
+    expect(controller.validate(), isNull);
+    expect(
+      controller
+          .toVariants('Red')
+          .fold<int>(0, (total, variant) => total + variant.boxesPerBundle),
+      20,
+    );
+    expect(controller.toVariants('Red').map((variant) => variant.color),
+        everyElement('Red'));
+    controller.change(() => controller.rows[1].boxes = 7);
+    expect(controller.validate(), contains('exactly 20 boxes'));
+    controller.dispose();
+  });
+
+  testWidgets('stock form exposes the separate 20-box bundle option',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: STTheme.light,
+        home: const AddEditScreen(),
+      ),
+    );
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('20-box bundle'));
+    await tester.tap(find.text('20-box bundle'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Colour for all 20 boxes'), findsOneWidget);
+    expect(find.text('Size mix in each 20-box bundle'), findsOneWidget);
+    expect(find.text('20 / 20 boxes per bundle'), findsOneWidget);
+    expect(find.text('How many bundles did you receive?'), findsOneWidget);
+  });
+
+  testWidgets('bundle stock card shows the remaining size mix', (tester) async {
+    const inventory = BoxInventory(
+      id: 'bundle-card',
+      bangleId: 1,
+      sealedBoxes: 1,
+      configured: true,
+      isBundle: true,
+      variants: [
+        BoxVariant(color: 'Red', size: "2'4", setsPerBox: 0, boxesPerBundle: 5),
+        BoxVariant(color: 'Red', size: "2'6", setsPerBox: 0, boxesPerBundle: 8),
+        BoxVariant(color: 'Red', size: "2'8", setsPerBox: 0, boxesPerBundle: 7),
+      ],
+      openBoxes: [
+        OpenStockBox(
+          id: 'opened',
+          contents: [
+            BoxVariant(
+                color: 'Red', size: "2'4", setsPerBox: 0, remainingSets: 4),
+            BoxVariant(
+                color: 'Red', size: "2'6", setsPerBox: 0, remainingSets: 8),
+            BoxVariant(
+                color: 'Red', size: "2'8", setsPerBox: 0, remainingSets: 7),
+          ],
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: STTheme.light,
+        home: Scaffold(
+          body: BangleCard(
+            bangle: Bangle(
+              imagePath: '',
+              description: 'Red bundle',
+              color: 'Red',
+              size: 'Bundle of 20',
+              sets: 39,
+              boxes: 1,
+            ),
+            boxInventory: inventory,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(BangleCard));
+    await tester.pump();
+    expect(find.text('Sealed bundles: 1 · Open bundles: 1'), findsOneWidget);
+    expect(find.text('Boxes in each sealed bundle'), findsOneWidget);
+    expect(find.text("5 × Red 2'4 boxes"), findsOneWidget);
+    expect(find.text('Open bundle 1'), findsOneWidget);
+    expect(find.text("4 × Red 2'4 boxes left"), findsOneWidget);
   });
 
   test('deleting a bill restores stock and removes its income receipt',
@@ -260,5 +370,100 @@ void main() {
     final updated = await DbHelper.instance.getStockItem(stockId);
     expect(updated?.sets, 0);
     expect(updated?.boxes, 0);
+  });
+
+  test('bundle stock sells single boxes and complete bundles by size mix',
+      () async {
+    const mix = [
+      BoxVariant(color: 'Red', size: "2'4", setsPerBox: 0, boxesPerBundle: 5),
+      BoxVariant(color: 'Red', size: "2'6", setsPerBox: 0, boxesPerBundle: 8),
+      BoxVariant(color: 'Red', size: "2'8", setsPerBox: 0, boxesPerBundle: 7),
+    ];
+    final stockId = await DbHelper.instance.createBoxInventory(
+      cover: Bangle(
+        imagePath: '',
+        description: 'Red 20-box bundle',
+        color: 'Red',
+        size: 'Bundle of 20',
+      ),
+      sealedBoxes: 2,
+      variants: mix,
+      isBundle: true,
+    );
+    final inventory = (await DbHelper.instance.getBoxInventory(stockId))!;
+    expect(inventory.isBundle, isTrue);
+    expect(inventory.availableFor(mix[0]), 10);
+    expect(inventory.availableFor(mix[1]), 16);
+    expect(inventory.availableFor(mix[2]), 14);
+    final customerId = await DbHelper.instance.saveBillCustomer(
+      customerType: 'wholesaler',
+      name: 'Bundle buyer ${DateTime.now().microsecondsSinceEpoch}',
+    );
+
+    await DbHelper.instance.saveBill(
+      customerId: customerId,
+      customerType: 'wholesaler',
+      items: [
+        {
+          'bangle_id': stockId,
+          'box_inventory_id': inventory.id,
+          'sale_mode': 'loose',
+          'color': 'Red',
+          'size': "2'4",
+          'quantity': 1,
+          'unit_price': 10,
+        },
+      ],
+    );
+    var afterSingle = (await DbHelper.instance.getBoxInventory(stockId))!;
+    expect(afterSingle.sealedBoxes, 1);
+    expect(afterSingle.totalOpenBoxes, 1);
+    expect(afterSingle.availableFor(mix[0]), 9);
+    expect(
+        afterSingle.openBoxes.single.contents
+            .firstWhere((variant) => variant.size == "2'4")
+            .remainingSets,
+        4);
+    expect((await DbHelper.instance.getStockItem(stockId))?.sets, 39);
+
+    await DbHelper.instance.saveBill(
+      customerId: customerId,
+      customerType: 'wholesaler',
+      items: [
+        {
+          'bangle_id': stockId,
+          'box_inventory_id': afterSingle.id,
+          'sale_mode': 'box',
+          'quantity': 1,
+          'unit_price': 200,
+        },
+      ],
+    );
+    final afterBundle = (await DbHelper.instance.getBoxInventory(stockId))!;
+    expect(afterBundle.sealedBoxes, 0);
+    expect(afterBundle.totalOpenBoxes, 1);
+    expect((await DbHelper.instance.getStockItem(stockId))?.sets, 19);
+    expect((await DbHelper.instance.getStockItem(stockId))?.boxes, 0);
+  });
+
+  test('bundle stock creation rejects a size mix that is not 20 boxes',
+      () async {
+    await expectLater(
+      DbHelper.instance.createBoxInventory(
+        cover: Bangle(
+          imagePath: '',
+          description: 'Invalid bundle',
+          color: 'Red',
+          size: 'Bundle of 20',
+        ),
+        sealedBoxes: 1,
+        variants: const [
+          BoxVariant(
+              color: 'Red', size: "2'4", setsPerBox: 0, boxesPerBundle: 19),
+        ],
+        isBundle: true,
+      ),
+      throwsArgumentError,
+    );
   });
 }

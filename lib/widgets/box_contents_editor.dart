@@ -285,6 +285,232 @@ class BoxContentsEditor extends StatelessWidget {
   }
 }
 
+class BundleSizeRow {
+  BundleSizeRow({required this.size, required this.boxes});
+
+  String size;
+  int boxes;
+}
+
+class BundleContentsController extends ChangeNotifier {
+  BundleContentsController({required String size})
+      : rows = [BundleSizeRow(size: size, boxes: 20)];
+
+  final List<BundleSizeRow> rows;
+  int bundles = 1;
+
+  int get boxesPerBundle =>
+      rows.fold<int>(0, (total, row) => total + row.boxes);
+
+  String get signature =>
+      '$bundles|${rows.map((row) => '${row.size}/${row.boxes}').join(',')}';
+
+  List<BoxVariant> toVariants(String color) => [
+        for (final row in rows)
+          BoxVariant(
+            color: color.trim(),
+            size: row.size.trim(),
+            setsPerBox: 0,
+            boxesPerBundle: row.boxes,
+          ),
+      ];
+
+  String? validate() {
+    if (rows.any((row) => row.size.trim().isEmpty || row.boxes < 1)) {
+      return 'Choose a size and positive box count for every line.';
+    }
+    if (rows.map((row) => row.size.trim().toLowerCase()).toSet().length !=
+        rows.length) {
+      return 'Each size can only appear once in the bundle.';
+    }
+    if (boxesPerBundle != 20) {
+      return 'A bundle must contain exactly 20 boxes; currently it has $boxesPerBundle.';
+    }
+    if (bundles < 1) return 'Enter how many bundles you received.';
+    return null;
+  }
+
+  void addRow() {
+    final donor = rows.firstWhere((row) => row.boxes > 1);
+    donor.boxes--;
+    rows.add(BundleSizeRow(size: rows.last.size, boxes: 1));
+    notifyListeners();
+  }
+
+  void removeRow(int index) {
+    if (rows.length == 1) return;
+    final removed = rows.removeAt(index);
+    rows.first.boxes += removed.boxes;
+    notifyListeners();
+  }
+
+  void change(VoidCallback fn) {
+    fn();
+    notifyListeners();
+  }
+}
+
+class BundleContentsEditor extends StatelessWidget {
+  const BundleContentsEditor({
+    super.key,
+    required this.controller,
+    required this.sizes,
+  });
+
+  final BundleContentsController controller;
+  final List<String> sizes;
+
+  static const _other = '__other__';
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Size mix in each 20-box bundle',
+              style: theme.textTheme.titleSmall),
+          const SizedBox(height: 4),
+          Text(
+            'Choose how the 20 boxes are divided between sizes. '
+            'Each bundle you add uses this same mix.',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          for (var i = 0; i < controller.rows.length; i++) _sizeRow(context, i),
+          OutlinedButton.icon(
+            onPressed: controller.addRow,
+            icon: const Icon(Icons.add),
+            label: const Text('Add another size'),
+            style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(48)),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '${controller.boxesPerBundle} / 20 boxes per bundle',
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: controller.boxesPerBundle == 20
+                  ? theme.colorScheme.primary
+                  : theme.colorScheme.error,
+            ),
+          ),
+          const SizedBox(height: 12),
+          _CountField(
+            label: 'How many bundles did you receive?',
+            value: controller.bundles,
+            min: 1,
+            onChanged: (value) =>
+                controller.change(() => controller.bundles = value),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '${controller.bundles} bundles × 20 boxes = '
+            '${controller.bundles * 20} individual boxes',
+            style: theme.textTheme.bodySmall
+                ?.copyWith(fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sizeRow(BuildContext context, int index) {
+    final row = controller.rows[index];
+    final options = [...sizes];
+    if (row.size.isNotEmpty &&
+        !options.any((option) => sameOption(option, row.size))) {
+      options.add(row.size);
+    }
+    return Container(
+      key: ObjectKey(row),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      decoration: BoxDecoration(
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Text('Size ${index + 1}',
+                  style: Theme.of(context).textTheme.titleSmall),
+              const Spacer(),
+              if (controller.rows.length > 1)
+                IconButton(
+                  tooltip: 'Remove this size',
+                  onPressed: () => controller.removeRow(index),
+                  icon: const Icon(Icons.close, size: 20),
+                ),
+            ],
+          ),
+          DropdownButtonFormField<String>(
+            key: ValueKey('bundle-size-$index-${row.size}'),
+            initialValue: row.size,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Size'),
+            items: [
+              for (final option in options)
+                DropdownMenuItem(value: option, child: Text(option)),
+              const DropdownMenuItem(value: _other, child: Text('Other…')),
+            ],
+            onChanged: (value) async {
+              if (value == null) return;
+              if (value == _other) {
+                final custom = await _askSize(context);
+                if (custom == null) return;
+                controller.change(() => row.size = custom);
+              } else {
+                controller.change(() => row.size = value);
+              }
+            },
+          ),
+          const SizedBox(height: 12),
+          _CountField(
+            label: 'Boxes of this size in each bundle',
+            value: row.boxes,
+            min: 1,
+            onChanged: (value) => controller.change(() => row.boxes = value),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<String?> _askSize(BuildContext context) {
+    final input = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New size'),
+        content: TextField(
+          controller: input,
+          autofocus: true,
+          maxLength: kMaxSizeLength,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r"[A-Za-z0-9']"))
+          ],
+          decoration:
+              const InputDecoration(hintText: "e.g. 2'10", counterText: ''),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final value = normalizeCustomSize(input.text);
+              Navigator.pop(ctx, value.isEmpty ? null : value);
+            },
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Label on top, then  [-]  number  [+]. Staff can also type the number.
 class _CountField extends StatefulWidget {
   const _CountField({

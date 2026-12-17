@@ -170,6 +170,12 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     final inventory = _boxInventories[bangle.id];
     final line = _newLine(bangle);
     if (inventory != null) {
+      final defaultWholeBundle = inventory.isBundle &&
+          _customerType == 'wholesaler' &&
+          inventory.sealedBoxes > 0;
+      if (defaultWholeBundle) {
+        line.saleMode = 'box';
+      }
       final variant = inventory.variants
           .where((variant) =>
               inventory.availableFor(variant) > 0 &&
@@ -179,7 +185,10 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                   other.variantColor == variant.color &&
                   other.variantSize == variant.size))
           .firstOrNull;
-      if (variant != null) {
+      if (defaultWholeBundle) {
+        line.variantColor = inventory.variants.first.color;
+        line.variantSize = inventory.variants.first.size;
+      } else if (variant != null) {
         line.variantColor = variant.color;
         line.variantSize = variant.size;
       } else if (from == null &&
@@ -356,7 +365,11 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                         ),
                         title: Text('${bangle.type} · ${bangle.color}'),
                         subtitle: Text(
-                          '${bangle.size} · ${bangle.sets} sets · ${bangle.boxes} boxes',
+                          _boxInventories[bangle.id]?.isBundle == true
+                              ? '${bangle.size} · ${bangle.sets} individual boxes · '
+                                  '${_boxInventories[bangle.id]!.sealedBoxes} sealed bundles'
+                              : '${bangle.size} · ${bangle.sets} sets · '
+                                  '${_boxInventories[bangle.id]?.sealedBoxes ?? bangle.boxes} boxes',
                         ),
                         onTap: () => Navigator.pop(context, bangle),
                       ),
@@ -418,7 +431,8 @@ class _AdminBillScreenState extends State<AdminBillScreen>
         if (line.saleMode == 'box' && sets > inventory.sealedBoxes) {
           _showValidation(
             line.sets,
-            'Only ${inventory.sealedBoxes} sealed boxes are available.',
+            'Only ${inventory.sealedBoxes} sealed '
+            '${inventory.isBundle ? 'bundles' : 'boxes'} are available.',
           );
           return;
         }
@@ -435,14 +449,21 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                   variant.size == line.variantSize)
               .firstOrNull;
           if (variant == null) {
-            _showValidation(line, 'Choose the loose-set colour and size.');
+            _showValidation(
+                line,
+                inventory.isBundle
+                    ? 'Choose the box size.'
+                    : 'Choose the loose-set colour and size.');
             return;
           }
           final available = inventory.availableFor(variant,
               reservedBoxes: _reservedBoxes(line));
           if (sets > available) {
-            _showValidation(line.sets,
-                'Only $available sets of ${variant.color} · ${variant.size} are available.');
+            _showValidation(
+                line.sets,
+                inventory.isBundle
+                    ? 'Only $available ${variant.size} boxes are available.'
+                    : 'Only $available sets of ${variant.color} · ${variant.size} are available.');
             return;
           }
         }
@@ -540,10 +561,10 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                 'quantity': int.parse(line.sets.text.trim()),
                 'color': line.variantColor,
                 'size': line.variantSize,
-                'sets': line.saleMode == 'loose'
+                'sets': !inventory.isBundle && line.saleMode == 'loose'
                     ? int.parse(line.sets.text.trim())
                     : 0,
-                'boxes': line.saleMode == 'box'
+                'boxes': inventory.isBundle || line.saleMode == 'box'
                     ? int.parse(line.sets.text.trim())
                     : 0,
                 'unit_price': double.parse(line.unitPrice.text.trim()),
@@ -923,7 +944,11 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                       ),
                     ),
                     Text(
-                      'In stock: ${bangle.sets} sets · ${inventory?.sealedBoxes ?? bangle.boxes} boxes',
+                      inventory?.isBundle == true
+                          ? 'In stock: ${bangle.sets} individual boxes · '
+                              '${inventory!.sealedBoxes} sealed bundles'
+                          : 'In stock: ${bangle.sets} sets · '
+                              '${inventory?.sealedBoxes ?? bangle.boxes} boxes',
                       style: stockStyle,
                     ),
                   ],
@@ -947,9 +972,18 @@ class _AdminBillScreenState extends State<AdminBillScreen>
             _select<String>(
               value: line.saleMode,
               label: 'Sell as',
-              items: const [
-                DropdownMenuItem(value: 'loose', child: Text('Loose set')),
-                DropdownMenuItem(value: 'box', child: Text('Whole box')),
+              items: [
+                DropdownMenuItem(
+                  value: 'loose',
+                  child: Text(inventory.isBundle
+                      ? 'Open bundle · single box'
+                      : 'Loose set'),
+                ),
+                DropdownMenuItem(
+                  value: 'box',
+                  child: Text(
+                      inventory.isBundle ? 'Whole 20-box bundle' : 'Whole box'),
+                ),
               ],
               onChanged: (value) {
                 if (value == null || value == line.saleMode) return;
@@ -969,7 +1003,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
               const SizedBox(height: STTokens.space12),
               _select<String>(
                 value: variantKey,
-                label: 'Set colour and size',
+                label: inventory.isBundle ? 'Box size' : 'Set colour and size',
                 items: [
                   for (final variant in inventory.variants)
                     DropdownMenuItem(
@@ -1002,18 +1036,27 @@ class _AdminBillScreenState extends State<AdminBillScreen>
                 },
               ),
               Text(
-                'Open boxes: ${inventory.totalOpenBoxes}. '
-                'Sealed boxes: ${inventory.sealedBoxes}',
+                '${inventory.isBundle ? 'Open bundles' : 'Open boxes'}: '
+                '${inventory.totalOpenBoxes}. '
+                '${inventory.isBundle ? 'Sealed bundles' : 'Sealed boxes'}: '
+                '${inventory.sealedBoxes}',
                 style: stockStyle,
               ),
               for (final open in inventory.openBoxes)
                 Text(
-                  'Open ${open.id.substring(0, 6)}: ${open.contents.where((c) => (c.remainingSets ?? 0) > 0).map((c) => '${c.color} ${c.size} × ${c.remainingSets}').join(', ')}',
+                  '${inventory.isBundle ? 'Open bundle' : 'Open box'} '
+                  '${open.id.substring(0, 6)}: '
+                  '${open.contents.where((c) => (c.remainingSets ?? 0) > 0).map((c) => '${c.color} ${c.size} × ${c.remainingSets} ${inventory.isBundle ? 'boxes' : 'sets'}').join(', ')}',
                   style: stockStyle,
                 ),
             ],
             const SizedBox(height: STTokens.space8),
-            _stepper(line.saleMode == 'loose' ? 'Sets' : 'Boxes', line.sets),
+            _stepper(
+              line.saleMode == 'loose'
+                  ? (inventory.isBundle ? 'Individual boxes' : 'Sets')
+                  : (inventory.isBundle ? 'Bundles' : 'Boxes'),
+              line.sets,
+            ),
           ] else ...[
             _select<int>(
               value: bangle.id,
@@ -1192,28 +1235,42 @@ class _AdminBillScreenState extends State<AdminBillScreen>
   Widget _variantSummary() {
     var sets = 0;
     var boxes = 0;
+    var bundles = 0;
     final breakdown = <String>[];
     for (final line in _lines) {
       final setCount = int.tryParse(line.sets.text) ?? 0;
       final boxCount = int.tryParse(line.boxes.text) ?? 0;
       final wholeBox = line.boxInventory != null && line.saleMode == 'box';
-      sets += wholeBox ? 0 : setCount;
-      boxes += wholeBox ? setCount : boxCount;
+      final bundle = line.boxInventory?.isBundle == true;
+      if (bundle) {
+        if (wholeBox) {
+          bundles += setCount;
+        } else {
+          boxes += setCount;
+        }
+      } else {
+        sets += wholeBox ? 0 : setCount;
+        boxes += wholeBox ? setCount : boxCount;
+      }
       if (setCount + boxCount == 0) continue;
       final variant = line.boxInventory == null
           ? '${line.bangle.color} · ${line.bangle.size}'
           : wholeBox
-              ? 'Assorted box'
+              ? (bundle ? '20-box bundle' : 'Assorted box')
               : '${line.variantColor ?? ''} · ${line.variantSize ?? ''}';
-      breakdown.add(
-          '$variant · ${wholeBox ? '$setCount boxes' : '$setCount sets, $boxCount boxes'} · ${_formatAmount(line.total)}');
+      final quantityLabel = bundle
+          ? '$setCount ${wholeBox ? 'bundles' : 'boxes'}'
+          : wholeBox
+              ? '$setCount boxes'
+              : '$setCount sets, $boxCount boxes';
+      breakdown.add('$variant · $quantityLabel · ${_formatAmount(line.total)}');
     }
     return Padding(
       padding: const EdgeInsets.only(top: STTokens.space12),
       child: STCard(
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('$sets sets · $boxes boxes',
+        Text('$sets sets · $boxes boxes · $bundles bundles',
             style: const TextStyle(fontWeight: STTokens.boldWeight)),
         for (final entry in breakdown)
           Text(entry, style: const TextStyle(color: STTokens.inkSoft)),

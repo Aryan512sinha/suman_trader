@@ -7,7 +7,7 @@ A Flutter app for managing wholesale and retail bangle stock, billing, and payme
 - **Sign-in.** The app opens directly to the Admin and Staff login screen. Both roles sign in with a username and password. Supabase verifies the account role and checks whether staff accounts are disabled. Admin Settings can add staff accounts, reset staff passwords, and enable or disable access.
 - **Stock.** Admin and staff can browse stock by type with **All** selected by default. Staff can also search, filter by colour and size, switch between list and grid views, add or edit stock, and undo a swipe sale or deletion. Stock is tracked in sets and boxes.
 - **Photo matching.** Both roles can take a photo or pick one from the gallery. The bundled TensorFlow Lite model ranks the closest matches and displays their scores. Stock cards use thumbnails and support full-screen zoom. **Sell** on an admin stock card opens a new bill.
-- **Box inventory.** A box recipe specifies how many sets of each colour and size are in a sealed box. Staff can record sealed-box or loose-set sales. Loose sales preserve the remaining contents of each opened box. Older boxes without a recipe need configuration before sale.
+- **Box inventory.** A standard box recipe specifies how many sets of each colour and size it contains. Staff can also add a 20-box bundle with one colour and a size mix; each bundle repeats that mix. Admins can sell a whole bundle or single boxes from an opened bundle, with remaining sizes visible in inventory.
 - **Billing.** Admins can create wholesaler and retailer bills with multiple items and choose matching stock variants. Wholesale billing includes discount, paid, and due amounts. Saving a bill records it and deducts stock in a single SQLite transaction. The PDF preview opens after the local save and supports printing and sharing.
 - **Wholesalers and Income.** Admins can record opening dues, expected payment dates, and cash or online payments. Outstanding balances include opening dues, billed amounts, and receipts. Income shows cash and online receipts by day, month, or year using Kolkata calendar dates.
 - **Navigation.** Admin tabs load on first visit and preserve their state while switching. Android uses short page and tab transitions and respects the system's reduced-motion setting.
@@ -51,12 +51,13 @@ The base SQL, row-level security policies, and RPCs are in [supabase/schema.sql]
 9. [Restrict sales to active admins](supabase/migrations/20261213165006_restrict_staff_sales.sql)
 10. [Staff profile permissions](supabase/migrations/20261213165007_manage_staff_profiles.sql)
 11. [Allow staff box corrections](supabase/migrations/20261216_staff_box_corrections.sql)
+12. [Support 20-box bundle inventory and sales](supabase/migrations/20261217132000_bundle_inventory.sql)
 
 Supabase Auth maps usernames to `username@sumantraders.app`. The corresponding `public.profiles` row uses the Auth user's UUID as its `id` and has the `admin` or `staff` role. Once an admin can sign in, use **Settings → Staff accounts** to create staff through the deployed `manage-staff` Edge Function.
 
 ## Local data and sync
 
-- SQLite stores data in `bangles.db`. The app upgrades the schema to version **22** automatically on launch. The upgrade from 20 adds local box-sale metadata and queues box-stock corrections until sync.
+- SQLite stores data in `bangles.db`. The app upgrades the schema to version **23** automatically on launch. The upgrade adds a bundle marker to local box inventory; bundle quantities and sales use the existing inventory and outbox flows.
 - Stock and billing edits are marked dirty locally. Stock sales use local outbox tables. The sync button starts cloud sync, and pull-to-refresh shows local data first while sync runs in the background. Admin billing sync pushes and pulls wholesalers, bills, bill items, and payments in dependency order and preserves pending local edits.
 - Bangles and billing pull incrementally. Box inventory uses a paginated full pull and skips writes for matching local rows. Stock photos download on demand and are cached on the device.
 

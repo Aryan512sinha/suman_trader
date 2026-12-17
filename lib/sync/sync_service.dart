@@ -750,6 +750,7 @@ class SyncService {
           'bangle_id': parent,
           'sealed_boxes': group['sealed_boxes'],
           'configured': group['configured'] == 1,
+          'is_bundle': group['is_bundle'] == 1,
           'recipe': jsonDecode(group['recipe_json'] as String),
           'open_boxes': jsonDecode(group['open_boxes_json'] as String),
           'updated_at':
@@ -854,6 +855,7 @@ class SyncService {
           'bangle_id': parent,
           'sealed_boxes': group['sealed_boxes'],
           'configured': group['configured'] == 1,
+          'is_bundle': group['is_bundle'] == 1,
           'recipe': jsonDecode(group['recipe_json'] as String),
           'open_boxes': jsonDecode(group['open_boxes_json'] as String),
           'updated_at':
@@ -1819,6 +1821,7 @@ class SyncService {
             'bangle_id': parent.single['id'],
             'sealed_boxes': row['sealed_boxes'],
             'configured': row['configured'] == true ? 1 : 0,
+            'is_bundle': row['is_bundle'] == true ? 1 : 0,
             'recipe_json': jsonEncode(row['recipe'] ?? []),
             'open_boxes_json': jsonEncode(row['open_boxes'] ?? []),
             'updated_at': _ms(row['updated_at']),

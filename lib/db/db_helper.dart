@@ -30,7 +30,7 @@ class DbHelper {
   Future<Database> _openDatabase() async {
     return openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 22,
+      version: 23,
       onOpen: (d) async {
         await d.execute(
           'CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, delta_sets INTEGER NOT NULL DEFAULT 0, delta_boxes INTEGER NOT NULL DEFAULT 0, created_at INTEGER, attempts INTEGER DEFAULT 0)',
@@ -233,6 +233,10 @@ class DbHelper {
               d, 'local_bill_items', 'box_sale_quantity', 'INTEGER');
         }
         if (oldVersion < 22) await _createBoxCorrectionOutbox(d);
+        if (oldVersion < 23) {
+          await _addColumnIfMissing(
+              d, 'box_inventory', 'is_bundle', 'INTEGER NOT NULL DEFAULT 0');
+        }
       },
     );
   }
@@ -739,6 +743,7 @@ class DbHelper {
         configured INTEGER NOT NULL DEFAULT 0,
         recipe_json TEXT NOT NULL DEFAULT '[]',
         open_boxes_json TEXT NOT NULL DEFAULT '[]',
+        is_bundle INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL,
         is_dirty INTEGER NOT NULL DEFAULT 1,
         is_deleted INTEGER NOT NULL DEFAULT 0
@@ -778,42 +783,70 @@ class DbHelper {
     required Bangle cover,
     required int sealedBoxes,
     required List<BoxVariant> variants,
+    bool isBundle = false,
   }) async {
-    if (sealedBoxes < 1 ||
-        variants.isEmpty ||
-        variants.any((v) =>
-            v.color.trim().isEmpty ||
-            v.size.trim().isEmpty ||
-            v.setsPerBox < 1)) {
+    if (sealedBoxes < 1 || variants.isEmpty) {
+      throw ArgumentError('Stock needs a positive quantity of each variant.');
+    }
+    if (isBundle) {
+      final totalBoxes = variants.fold<int>(
+          0, (total, variant) => total + variant.boxesPerBundle);
+      if (variants.any((variant) =>
+              variant.color.trim().isEmpty ||
+              variant.size.trim().isEmpty ||
+              variant.boxesPerBundle < 1 ||
+              variant.setsPerBox != 0) ||
+          variants
+                  .map((variant) => variant.color.trim().toLowerCase())
+                  .toSet()
+                  .length !=
+              1 ||
+          variants.first.color.trim().toLowerCase() !=
+              cover.color.trim().toLowerCase() ||
+          totalBoxes != 20) {
+        throw ArgumentError(
+            'A bundle must contain exactly 20 boxes of one colour.');
+      }
+    } else if (variants.any((variant) =>
+        variant.color.trim().isEmpty ||
+        variant.size.trim().isEmpty ||
+        variant.setsPerBox < 1)) {
       throw ArgumentError('A box needs a positive quantity of each variant.');
     }
-    final recipe = <String, int>{};
+    final recipe = <String, (int, int)>{};
     for (final variant in variants) {
       final key = '${variant.color.trim()}\\u001f${variant.size.trim()}';
-      recipe.update(key, (value) => value + variant.setsPerBox,
-          ifAbsent: () => variant.setsPerBox);
+      recipe.update(
+        key,
+        (value) => (
+          value.$1 + variant.setsPerBox,
+          value.$2 + variant.boxesPerBundle,
+        ),
+        ifAbsent: () => (variant.setsPerBox, variant.boxesPerBundle),
+      );
     }
     final normalized = recipe.entries.map((entry) {
       final parts = entry.key.split('\\u001f');
       return BoxVariant(
         color: parts[0],
         size: parts[1],
-        setsPerBox: entry.value,
+        setsPerBox: entry.value.$1,
+        boxesPerBundle: entry.value.$2,
       );
     }).toList();
+    final quantityPerContainer = normalized.fold<int>(
+      0,
+      (total, variant) =>
+          total + variant.quantityPerContainer(isBundle: isBundle),
+    );
     final d = await db;
     return d.transaction((txn) async {
       final now = DateTime.now().millisecondsSinceEpoch;
       final map = cover.toMap()
         ..remove('id')
         ..['boxes'] = sealedBoxes
-        ..['sets'] = sealedBoxes *
-            normalized.fold<int>(
-                0, (total, variant) => total + variant.setsPerBox)
-        ..['quantity'] = sealedBoxes *
-                normalized.fold<int>(
-                    0, (total, variant) => total + variant.setsPerBox) +
-            sealedBoxes;
+        ..['sets'] = sealedBoxes * quantityPerContainer
+        ..['quantity'] = sealedBoxes * quantityPerContainer + sealedBoxes;
       map['remote_id'] = _uuid();
       map['updated_at'] = now;
       map['is_dirty'] = 1;
@@ -827,6 +860,7 @@ class DbHelper {
         'configured': 1,
         'recipe_json': jsonEncode(normalized.map((v) => v.toJson()).toList()),
         'open_boxes_json': '[]',
+        'is_bundle': isBundle ? 1 : 0,
         'updated_at': now,
         'is_dirty': 1,
         'is_deleted': 0,
@@ -872,6 +906,11 @@ class DbHelper {
         throw StateError('Configured box stock was not found.');
       }
       final group = groups.single;
+      final isBundle = (group['is_bundle'] as int? ?? 0) == 1;
+      if (isBundle) {
+        throw StateError(
+            'Bundle stock cannot be adjusted as single-box stock.');
+      }
       final recipe = (jsonDecode(group['recipe_json'] as String) as List)
           .map((raw) => Map<String, dynamic>.from(raw as Map))
           .toList();
@@ -1061,6 +1100,7 @@ class DbHelper {
           .map((raw) => BoxVariant.fromJson(Map<String, dynamic>.from(raw)))
           .toList(),
       openBoxes: openBoxes,
+      isBundle: (row['is_bundle'] as int? ?? 0) == 1,
     );
   }
 
@@ -1174,6 +1214,7 @@ class DbHelper {
       if (group['configured'] != 1) {
         throw StateError('Staff must enter this box’s contents first.');
       }
+      final isBundle = (group['is_bundle'] as int? ?? 0) == 1;
       final recipe = (jsonDecode(group['recipe_json'] as String) as List)
           .map((raw) => Map<String, dynamic>.from(raw as Map))
           .toList();
@@ -1190,7 +1231,12 @@ class DbHelper {
         setsDelta = -recipe.fold<int>(
           0,
           (sum, variant) =>
-              sum + (variant['sets_per_box'] as num).toInt() * quantity,
+              sum +
+              ((isBundle
+                          ? variant['boxes_per_bundle']
+                          : variant['sets_per_box']) as num)
+                      .toInt() *
+                  quantity,
         );
       } else {
         for (var sold = 0; sold < quantity; sold++) {
@@ -1205,7 +1251,7 @@ class DbHelper {
           if (boxIndex < 0) {
             if (sealed < 1) {
               throw StateError(
-                'No open or sealed box has a $color $size set remaining.',
+                'No open or sealed ${isBundle ? 'bundle box' : 'set'} has $color $size remaining.',
               );
             }
             sealed--;
@@ -1216,7 +1262,9 @@ class DbHelper {
                   {
                     'color': variant['color'],
                     'size': variant['size'],
-                    'sets_left': variant['sets_per_box'],
+                    'sets_left': isBundle
+                        ? variant['boxes_per_bundle']
+                        : variant['sets_per_box'],
                   },
               ],
             });
@@ -1231,7 +1279,8 @@ class DbHelper {
               entry['size'] == size &&
               (entry['sets_left'] as num).toInt() > 0);
           if (contentIndex < 0) {
-            throw StateError('The selected set is not in this box.');
+            throw StateError(
+                'The selected ${isBundle ? 'box' : 'set'} is not in this stock.');
           }
           contents[contentIndex]['sets_left'] =
               (contents[contentIndex]['sets_left'] as num).toInt() - 1;
@@ -1691,10 +1740,12 @@ class DbHelper {
           );
           final lineTotal = quantity * unitPrice.toDouble();
           total += lineTotal;
+          final isBundle = sale['is_bundle'] as bool? ?? false;
           prepared.add({
             'bangle_id': bangleId,
-            'sets': mode == 'loose' ? quantity : 0,
-            'boxes': mode == 'box' ? quantity : 0,
+            'sets': mode == 'loose' && !isBundle ? quantity : 0,
+            'boxes': mode == 'box' || isBundle ? quantity : 0,
+            if (isBundle) 'unit': mode == 'box' ? 'bundle' : 'box',
             'unit_price': unitPrice.toDouble(),
             'line_total': lineTotal,
             'description': sale['description'],
@@ -1811,10 +1862,11 @@ class DbHelper {
           'description': item['description'],
           'color': item['color'],
           'size': item['size'],
-          'unit': _unitLabel(
-            item['sets'] as int,
-            item['boxes'] as int,
-          ),
+          'unit': item['unit'] ??
+              _unitLabel(
+                item['sets'] as int,
+                item['boxes'] as int,
+              ),
           'sets': item['sets'],
           'boxes': item['boxes'],
           'quantity': (item['sets'] as int) + (item['boxes'] as int),
@@ -2043,6 +2095,7 @@ class DbHelper {
       throw StateError('Cannot restore a missing box inventory item.');
     }
     final group = groups.single;
+    final isBundle = (group['is_bundle'] as int? ?? 0) == 1;
     final recipe = (jsonDecode(group['recipe_json'] as String) as List)
         .map((raw) => Map<String, dynamic>.from(raw as Map))
         .toList();
@@ -2053,15 +2106,19 @@ class DbHelper {
     var setsDelta = 0;
 
     if (mode == 'box') {
-      final setsPerBox = recipe.fold<int>(
+      final quantityPerContainer = recipe.fold<int>(
         0,
-        (sum, variant) => sum + (variant['sets_per_box'] as num).toInt(),
+        (sum, variant) =>
+            sum +
+            ((isBundle ? variant['boxes_per_bundle'] : variant['sets_per_box'])
+                    as num)
+                .toInt(),
       );
-      if (setsPerBox < 1) {
+      if (quantityPerContainer < 1) {
         throw StateError('Cannot restore a box with an empty recipe.');
       }
       sealed += quantity;
-      setsDelta = setsPerBox * quantity;
+      setsDelta = quantityPerContainer * quantity;
     } else {
       final color = item['box_sale_color'];
       final size = item['box_sale_size'];
@@ -2071,7 +2128,10 @@ class DbHelper {
       if (color is! String || size is! String || variant == null) {
         throw StateError('Cannot restore a missing box variant.');
       }
-      final capacity = (variant['sets_per_box'] as num).toInt();
+      final capacity = ((isBundle
+              ? variant['boxes_per_bundle']
+              : variant['sets_per_box']) as num)
+          .toInt();
       for (var restored = 0; restored < quantity; restored++) {
         var boxIndex = openBoxes.indexWhere((box) {
           final contents = (box['contents'] as List)
@@ -2161,6 +2221,7 @@ class DbHelper {
     if (group['configured'] != 1) {
       throw StateError('Staff must enter this box’s contents first.');
     }
+    final isBundle = (group['is_bundle'] as int? ?? 0) == 1;
     final recipe = (jsonDecode(group['recipe_json'] as String) as List)
         .map((raw) => Map<String, dynamic>.from(raw as Map))
         .toList();
@@ -2174,25 +2235,33 @@ class DbHelper {
       sealed -= quantity;
       setsDelta = -recipe.fold<int>(
         0,
-        (sum, v) => sum + (v['sets_per_box'] as num).toInt() * quantity,
+        (sum, v) =>
+            sum +
+            ((isBundle ? v['boxes_per_bundle'] : v['sets_per_box']) as num)
+                    .toInt() *
+                quantity,
       );
     } else {
       final variant = recipe
           .where((entry) => entry['color'] == color && entry['size'] == size)
           .firstOrNull;
-      final available =
-          sealed * ((variant?['sets_per_box'] as num?)?.toInt() ?? 0) +
-              openBoxes.fold<int>(
-                  0,
-                  (total, box) =>
-                      total +
-                      (box['contents'] as List)
-                          .where((entry) =>
-                              entry['color'] == color && entry['size'] == size)
-                          .fold<int>(
-                              0,
-                              (sum, entry) =>
-                                  sum + (entry['sets_left'] as num).toInt()));
+      final quantityPerContainer = variant == null
+          ? 0
+          : ((isBundle ? variant['boxes_per_bundle'] : variant['sets_per_box'])
+                  as num)
+              .toInt();
+      final available = sealed * quantityPerContainer +
+          openBoxes.fold<int>(
+              0,
+              (total, box) =>
+                  total +
+                  (box['contents'] as List)
+                      .where((entry) =>
+                          entry['color'] == color && entry['size'] == size)
+                      .fold<int>(
+                          0,
+                          (sum, entry) =>
+                              sum + (entry['sets_left'] as num).toInt()));
       if (quantity > available) {
         throw StateError(
             'Only $available sets of $color · $size are available.');
@@ -2218,7 +2287,8 @@ class DbHelper {
                 {
                   'color': v['color'],
                   'size': v['size'],
-                  'sets_left': v['sets_per_box'],
+                  'sets_left':
+                      isBundle ? v['boxes_per_bundle'] : v['sets_per_box'],
                 },
             ],
           });
@@ -2290,7 +2360,10 @@ class DbHelper {
         'created_at': now,
       });
     }
-    return {'description': bangle['description']};
+    return {
+      'description': bangle['description'],
+      'is_bundle': isBundle,
+    };
   }
 
   Future<Bangle?> getStockItem(int id) async {
