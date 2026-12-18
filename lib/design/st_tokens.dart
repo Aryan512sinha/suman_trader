@@ -88,7 +88,7 @@ abstract final class STTokens {
   static const double searchFieldHeight = 48;
   static const double chipHeight = 40;
   static const double badgeTextSize = 11;
-  static const double stockPhotoSize = 72;
+  static const double stockPhotoSize = 64;
   static const double stockTitleSize = 16;
   static const double stockSubtitleSize = 12.5;
   static const double sellButtonHeight = 44;

@@ -345,6 +345,30 @@ void main() {
     expect((await DbHelper.instance.getStockItem(stockId))?.boxes, 1);
   });
 
+  test('staff can add a loose whole-box variant without forming a bundle', () async {
+    final helper = DbHelper.instance;
+    final id = await helper.createBoxInventory(
+      cover: Bangle(imagePath: '', description: 'Whole boxes', color: 'Red', size: "2'4"),
+      sealedBoxes: 0,
+      wholeOnly: true,
+      variants: const [BoxVariant(color: 'Red', size: "2'4", setsPerBox: 0, boxesPerBundle: 3)],
+    );
+    final inventory = await helper.adjustBoxStock(
+      bangleId: id, action: 'add_set', color: 'Orange', size: "2'6",
+    );
+    final added = inventory.variants.singleWhere((v) => v.color == 'Orange');
+    expect(inventory.isWholeOnly, isTrue);
+    expect(inventory.sealedBoxes, 0);
+    expect(inventory.remainingFor(added), 1);
+    expect(added.size, "2'6");
+    expect((await helper.getStockItem(id))?.sets, 4);
+    final renamed = await helper.renameBoxVariant(id, added, 'Blue', "2'8");
+    expect(renamed.remainingFor(renamed.variants.singleWhere(
+        (variant) => variant.color == 'Blue' && variant.size == "2'8")), 1);
+    expect(renamed.sealedBoxes, 0);
+    expect((await helper.getStockItem(id))?.sets, 4);
+  });
+
   test('whole-box correction removes a sealed box and its recipe sets',
       () async {
     const red = BoxVariant(color: 'Red', size: "2'4", setsPerBox: 2);

@@ -8,6 +8,7 @@ import '../constants.dart';
 import '../models/bangle.dart';
 import '../models/box_inventory.dart';
 import '../services/billing_calculations.dart';
+import '../services/phone_number.dart';
 
 class DbHelper {
   DbHelper._();
@@ -30,7 +31,7 @@ class DbHelper {
   Future<Database> _openDatabase() async {
     return openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 25,
+      version: 26,
       onOpen: (d) async {
         await d.execute(
           'CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, delta_sets INTEGER NOT NULL DEFAULT 0, delta_boxes INTEGER NOT NULL DEFAULT 0, created_at INTEGER, attempts INTEGER DEFAULT 0)',
@@ -65,6 +66,7 @@ class DbHelper {
         await _createBoxCorrectionOutbox(d);
         await _createWholesalersAndPaymentsTables(d);
         await _createSupplierPurchaseTables(d);
+        await _createCollectionTables(d);
         await _upgradeBillingSchema(d);
         await _upgradeBillingSync(d);
         await _upgradeLedgerQueries(d);
@@ -241,10 +243,12 @@ class DbHelper {
               d, 'local_bills', 'packing_charge', 'REAL NOT NULL DEFAULT 0');
         }
         if (oldVersion < 23) {
+          await _createBoxInventoryTables(d);
           await _addColumnIfMissing(
               d, 'box_inventory', 'is_bundle', 'INTEGER NOT NULL DEFAULT 0');
         }
         if (oldVersion < 25) await _createSupplierPurchaseTables(d);
+        if (oldVersion < 26) await _createCollectionTables(d);
       },
     );
   }
@@ -376,6 +380,25 @@ class DbHelper {
         is_dirty INTEGER DEFAULT 1,
         deleted_at INTEGER
       )''');
+  }
+
+  static Future<void> _createCollectionTables(DatabaseExecutor d) async {
+    await _createWholesalersAndPaymentsTables(d);
+    await d.execute('''
+      CREATE TABLE IF NOT EXISTS wholesaler_reminders(
+        wholesaler_id INTEGER PRIMARY KEY,
+        due_alerts INTEGER NOT NULL DEFAULT 0,
+        collection_alerts INTEGER NOT NULL DEFAULT 0
+      )''');
+    await d.execute('''
+      CREATE TABLE IF NOT EXISTS wholesaler_collections(
+        wholesaler_id INTEGER NOT NULL,
+        scheduled_at INTEGER NOT NULL,
+        snoozed_until INTEGER,
+        PRIMARY KEY (wholesaler_id, scheduled_at)
+      )''');
+    await _addColumnIfMissing(d, 'payments', 'collection_at', 'INTEGER');
+    await _addColumnIfMissing(d, 'wholesalers', 'collection_schedule', 'TEXT');
   }
 
   static Future<void> _createSupplierPurchaseTables(DatabaseExecutor d) async {
@@ -757,7 +780,7 @@ class DbHelper {
   Future<List<Map<String, Object?>>> getOutstandingWholesalerBills(
           int id) async =>
       (await db).rawQuery('''
-        SELECT b.id, b.created_at, ROUND(b.total - COALESCE((
+        SELECT b.id, b.created_at, b.will_pay_on, ROUND(b.total - COALESCE((
           SELECT SUM(p.amount) FROM payments p
           WHERE p.bill_id = b.id AND p.deleted_at IS NULL
         ), 0), 2) AS remaining_due
@@ -977,6 +1000,7 @@ class DbHelper {
       var setsDelta = 0;
       String? targetBoxId;
       var openedSealed = false;
+      var addedVariant = false;
       final recipeSets = recipe.fold<int>(0,
           (total, variant) => total + ((isBundle ? variant['boxes_per_bundle'] : variant['sets_per_box']) as num).toInt());
 
@@ -997,7 +1021,18 @@ class DbHelper {
         final chosenSize = size!.trim();
         if (!recipe.any((variant) =>
             variant['color'] == chosenColor && variant['size'] == chosenSize)) {
-          throw StateError('That colour and size are not in this box recipe.');
+          if (action != 'add_set') {
+            throw StateError('That colour and size are not in this box recipe.');
+          }
+          recipe.add({
+            'color': chosenColor,
+            'size': chosenSize,
+            'sets_per_box': 0,
+            'boxes_per_bundle': 0,
+            if (recipe.every((variant) => variant['whole_only'] == true))
+              'whole_only': true,
+          });
+          addedVariant = true;
         }
         var boxIndex = openBoxes.indexWhere((box) {
           final contents = (box['contents'] as List)
@@ -1078,6 +1113,7 @@ class DbHelper {
         'box_inventory',
         {
           'sealed_boxes': sealed,
+          if (addedVariant) 'recipe_json': jsonEncode(recipe),
           'open_boxes_json': jsonEncode(openBoxes),
           'updated_at': now,
           'is_dirty': 1,
@@ -1119,6 +1155,73 @@ class DbHelper {
       throw StateError('Updated box stock could not be loaded.');
     }
     return inventory;
+  }
+
+  Future<BoxInventory> renameBoxVariant(int bangleId, BoxVariant original,
+      String color, String size) async {
+    if (color.trim().isEmpty || size.trim().isEmpty) {
+      throw ArgumentError('Choose a colour and size.');
+    }
+    final d = await db;
+    await d.transaction((txn) async {
+      final group = (await txn.query('box_inventory',
+          where: 'bangle_id = ? AND is_deleted = 0 AND configured = 1',
+          whereArgs: [bangleId])).single;
+      final recipe = (jsonDecode(group['recipe_json'] as String) as List)
+          .cast<Map<String, dynamic>>();
+      bool matches(Map<String, dynamic> row) =>
+          row['color'] == original.color && row['size'] == original.size;
+      final source = recipe.where(matches).single;
+      if (source['color'] == color && source['size'] == size) return;
+      if (recipe.any((row) => !matches(row) &&
+          (row['color'] as String).toLowerCase() == color.toLowerCase() &&
+          (row['size'] as String).toLowerCase() == size.toLowerCase())) {
+        throw StateError('That colour and size already exist.');
+      }
+      if ((await txn.query('local_bill_items', columns: ['id'],
+          where: 'box_inventory_id = ? AND (box_sale_mode = ? OR '
+              '(box_sale_color = ? AND box_sale_size = ?)) AND deleted_at IS NULL',
+          whereArgs: [group['id'], 'box', original.color, original.size],
+          limit: 1)).isNotEmpty ||
+          (await txn.query('box_sale_outbox', columns: ['id'],
+              where: 'box_inventory_id = ?', whereArgs: [group['id']], limit: 1)).isNotEmpty) {
+        throw StateError('This stock has a bill or pending sale that uses its variant.');
+      }
+      if (group['is_bundle'] == 1 && source['whole_only'] != true &&
+          (source['boxes_per_bundle'] as num? ?? 0) > 0 &&
+          recipe.any((row) => !matches(row) &&
+              (row['boxes_per_bundle'] as num? ?? 0) > 0 &&
+              (row['color'] as String).toLowerCase() != color.toLowerCase())) {
+        throw StateError('A sealed bundle must keep one colour.');
+      }
+      final opened = (jsonDecode(group['open_boxes_json'] as String) as List)
+          .cast<Map<String, dynamic>>();
+      for (final row in [
+        source,
+        for (final box in opened)
+          ...(box['contents'] as List).cast<Map<String, dynamic>>().where(matches),
+      ]) {
+        row['color'] = color;
+        row['size'] = size;
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await txn.update('box_inventory', {
+        'recipe_json': jsonEncode(recipe),
+        'open_boxes_json': jsonEncode(opened),
+        'updated_at': now,
+        'is_dirty': 1,
+      }, where: 'id = ?', whereArgs: [group['id']]);
+      await txn.insert('box_correction_outbox', {
+        'operation_id': _uuid(),
+        'box_inventory_id': group['id'],
+        'action': 'rename_variant',
+        // Rename carries the old and new values in the existing outbox.
+        'color': jsonEncode([original.color, color]),
+        'size': jsonEncode([original.size, size]),
+        'created_at': now,
+      });
+    });
+    return (await getBoxInventory(bangleId))!;
   }
 
   Future<Map<int, BoxInventory>> getBoxInventories() async {
@@ -1434,6 +1537,7 @@ class DbHelper {
     String? phone,
     String? address,
   }) async {
+    checkOptionalPhone(_trimOrNull(phone));
     final trimmedName = name.trim();
     if ((customerType != 'wholesaler' && customerType != 'retail') ||
         trimmedName.isEmpty) {
@@ -1474,10 +1578,7 @@ class DbHelper {
   Future<void> updateWholesalerContact(int id,
       {String? phone, String? address, int? expectedPayDate}) async {
     final normalizedPhone = _trimOrNull(phone);
-    if (normalizedPhone != null &&
-        !RegExp(r'^\d{7,15}$').hasMatch(normalizedPhone)) {
-      throw ArgumentError('Enter a phone number with 7 to 15 digits.');
-    }
+    checkOptionalPhone(normalizedPhone);
     await (await db).transaction((txn) async {
       final contact = {
         'phone': normalizedPhone,
@@ -1509,6 +1610,7 @@ class DbHelper {
     int? expectedPayDate,
     double? openingDue,
   }) async {
+    checkOptionalPhone(_trimOrNull(phone));
     final trimmedName = name.trim();
     if (trimmedName.isEmpty) {
       throw ArgumentError('A wholesaler name is required.');
@@ -1607,6 +1709,8 @@ class DbHelper {
     String mode = defaultPaymentMode,
     required int paidOn,
     String? note,
+    int? collectionAt,
+    double? collectionExpected,
   }) async {
     if (!amount.isFinite || amount <= 0) {
       throw ArgumentError.value(amount, 'amount', 'Must be greater than zero.');
@@ -1625,6 +1729,17 @@ class DbHelper {
       );
       if (wholesaler.isEmpty) {
         throw StateError('The wholesaler no longer exists.');
+      }
+      if (collectionAt != null &&
+          collectionExpected != null &&
+          collectionExpected > 0) {
+        final received = (await txn.rawQuery('''
+          SELECT COALESCE(SUM(amount), 0) AS total FROM payments
+          WHERE wholesaler_id = ? AND collection_at = ? AND deleted_at IS NULL
+        ''', [wholesalerId, collectionAt])).single['total'] as num;
+        if (received >= collectionExpected - .005) {
+          throw StateError('This collection is already fully received.');
+        }
       }
       if (billId != null) {
         final bill = await txn.query(
@@ -1648,6 +1763,7 @@ class DbHelper {
         'mode': mode,
         'paid_on': paidOn,
         'note': _trimOrNull(note),
+        if (collectionAt != null) 'collection_at': collectionAt,
         'created_at': now,
         'updated_at': now,
         'is_dirty': 1,
@@ -2289,6 +2405,13 @@ class DbHelper {
     final group = rows.single;
     if (group['id'] != expectedGroupId) {
       throw StateError('Box inventory changed. Reload the bill and try again.');
+    }
+    if ((await txn.query('box_correction_outbox',
+        columns: ['id'],
+        where: 'box_inventory_id = ? AND action = ?',
+        whereArgs: [expectedGroupId, 'rename_variant'],
+        limit: 1)).isNotEmpty) {
+      throw StateError('Sync the colour or size edit before selling this stock.');
     }
     if (group['configured'] != 1) {
       throw StateError('Staff must enter this box’s contents first.');

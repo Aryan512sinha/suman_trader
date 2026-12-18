@@ -194,14 +194,8 @@ class _AdminInventoryScreenState extends State<AdminInventoryScreen>
                 boxInventory: _boxInventories[item.id],
                 onSell: () => _startBill(item),
                 matchScore: scores[item.id],
-                detail: [
-                  if (item.description.trim().isNotEmpty)
-                    item.description.trim(),
-                  [
-                    if (item.id != null) 'Code #${item.id}',
+                detail:
                     'Added by ${_staffNames[item.addedBy] ?? 'Unknown staff'}',
-                  ].join(' · '),
-                ].where((value) => value.isNotEmpty).join('\n'),
               ),
             );
           },

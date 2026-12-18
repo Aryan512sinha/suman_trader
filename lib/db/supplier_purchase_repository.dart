@@ -1,4 +1,5 @@
 import 'db_helper.dart';
+import '../services/phone_number.dart';
 
 class SupplierPurchaseRepository {
   const SupplierPurchaseRepository();
@@ -162,11 +163,7 @@ class SupplierPurchaseRepository {
       throw ArgumentError('Bangle description is required.');
     }
     if (quantity < 1) throw ArgumentError.value(quantity, 'quantity');
-    final normalizedPhone = phone?.trim() ?? '';
-    if (normalizedPhone.isNotEmpty &&
-        !RegExp(r'^\d{7,15}$').hasMatch(normalizedPhone)) {
-      throw ArgumentError.value(phone, 'phone', 'Use 7 to 15 digits.');
-    }
+    checkOptionalPhone(phone?.trim());
     _validateMoney(totalAmount, allowZero: false);
     _validateMoney(initiallyPaid);
     if (_cents(initiallyPaid) > _cents(totalAmount)) {

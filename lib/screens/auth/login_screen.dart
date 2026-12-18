@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -29,11 +31,19 @@ class _LoginScreenState extends State<LoginScreen> {
   final _auth = AdminAuthService();
   final _supa = SupabaseAuthService();
   bool _signingIn = false;
+  bool _slowSignIn = false;
+  bool _signedIn = false;
 
   Future<void> _runSignIn(Future<void> Function() signIn) async {
     if (_signingIn) return;
     final elapsed = Stopwatch()..start();
-    setState(() => _signingIn = true);
+    setState(() {
+      _signingIn = true;
+      _slowSignIn = false;
+    });
+    final slow = Timer(const Duration(seconds: 3), () {
+      if (mounted && !_signedIn) setState(() => _slowSignIn = true);
+    });
     try {
       if (await widget.cloudReady == false) {
         if (mounted) {
@@ -43,8 +53,9 @@ class _LoginScreenState extends State<LoginScreen> {
       }
       if (mounted) await signIn();
     } finally {
+      slow.cancel();
       debugPrint('[perf] sign-in flow: ${elapsed.elapsedMilliseconds} ms');
-      if (mounted) setState(() => _signingIn = false);
+      if (mounted && !_signedIn) setState(() => _signingIn = false);
     }
   }
 
@@ -158,16 +169,59 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     } catch (e) {
       if (!mounted) return;
-      setState(() => _formError = 'Supabase: $e');
+      setState(() => _formError = e is AuthRetryableFetchException
+          ? 'Couldn’t connect. Try again.'
+          : e is AuthException
+              ? e.message
+              : 'Could not sign in. Try again.');
       return;
     }
   }
 
-  void _goAdminHome() {
-    AuthSession.instance.login(AppRole.admin);
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const AdminHomeScreen()),
-    );
+  Future<void> _goAdminHome() =>
+      _openDashboard(const AdminHomeScreen(), AppRole.admin);
+
+  Future<void> _openDashboard(Widget screen, AppRole role,
+      {String? userId}) async {
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    setState(() => _signedIn = true);
+    if (!reduce) await Future<void>.delayed(const Duration(milliseconds: 160));
+    if (!mounted) return;
+    AuthSession.instance.login(role, userId: userId);
+    Navigator.of(context).pushReplacement(PageRouteBuilder<void>(
+      pageBuilder: (_, __, ___) => screen,
+      transitionDuration:
+          reduce ? Duration.zero : const Duration(milliseconds: 250),
+      transitionsBuilder: (_, animation, __, child) {
+        final progress = animation.drive(CurveTween(curve: Curves.easeOut));
+        return FadeTransition(
+            opacity: progress,
+            child: SlideTransition(
+              position: progress
+                  .drive(Tween(begin: const Offset(.04, 0), end: Offset.zero)),
+              child: child,
+            ));
+      },
+    ));
+  }
+
+  Widget _signInLabel(String idle) {
+    if (!_signingIn && !_signedIn) return Text(idle);
+    return Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+      if (_signedIn)
+        const Icon(Icons.check, size: 18)
+      else if (!MediaQuery.disableAnimationsOf(context))
+        const SizedBox.square(
+            dimension: 16,
+            child: CircularProgressIndicator(
+                strokeWidth: 2, color: STTokens.surface)),
+      const SizedBox(width: 8),
+      Text(_signedIn
+          ? 'Signed in'
+          : _slowSignIn
+              ? 'Still connecting…'
+              : 'Signing in…'),
+    ]);
   }
 
   Future<void> _signInStaff() async {
@@ -205,18 +259,15 @@ class _LoginScreenState extends State<LoginScreen> {
         setState(() => _formError = 'This account is disabled. Ask the admin');
         return;
       }
-      AuthSession.instance.login(AppRole.staff,
+      await _openDashboard(const HomeScreen(), AppRole.staff,
           userId: Supabase.instance.client.auth.currentUser?.id);
-      Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => const HomeScreen()));
     } catch (e) {
       if (!mounted) return;
       final s = e.toString().toLowerCase();
       if (s.contains('socket') ||
           s.contains('host lookup') ||
           s.contains('timeout')) {
-        setState(() =>
-            _formError = 'Connect to the internet to sign in the first time');
+        setState(() => _formError = 'Couldn’t connect. Try again.');
       } else if (s.contains('invalid')) {
         setState(() => _formError = 'Wrong username or password');
       } else if (s.contains('42501')) {
@@ -350,16 +401,16 @@ class _LoginScreenState extends State<LoginScreen> {
           onPressed: _signingIn ? null : () => _runSignIn(_submitAdmin),
           style: FilledButton.styleFrom(
             backgroundColor: AppColors.darkGreen,
+            disabledBackgroundColor: AppColors.darkGreen,
+            disabledForegroundColor: STTokens.surface,
             foregroundColor: STTokens.surface,
             minimumSize: const Size.fromHeight(52),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
             ),
           ),
-          child: Text(
-            isSetup ? 'Create admin account' : 'Login as Admin',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          ),
+          child:
+              _signInLabel(isSetup ? 'Create admin account' : 'Login as Admin'),
         ),
       ],
     );
@@ -444,10 +495,16 @@ class _LoginScreenState extends State<LoginScreen> {
                                                   !_obscurePassword))),
                                   const SizedBox(height: 20),
                                   FilledButton(
+                                      style: FilledButton.styleFrom(
+                                        disabledBackgroundColor:
+                                            AppColors.darkGreen,
+                                        disabledForegroundColor:
+                                            STTokens.surface,
+                                      ),
                                       onPressed: _signingIn
                                           ? null
                                           : () => _runSignIn(_signInStaff),
-                                      child: const Text('Sign in')),
+                                      child: _signInLabel('Sign in')),
                                   if (_formError != null) _formErrorWidget(),
                                 ],
                               ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,13 +8,17 @@ import '../../db/db_helper.dart';
 import '../../design/st_tokens.dart';
 import '../../design/st_widgets.dart';
 import '../../services/billing_calculations.dart';
+import '../../services/phone_number.dart';
+import '../../services/wholesaler_reminders.dart';
 import '../../sync/sync_reload_mixin.dart';
 import 'bill_history_screen.dart';
 
 class AdminWholesalersScreen extends StatefulWidget {
-  const AdminWholesalersScreen({super.key, this.active = true});
+  const AdminWholesalersScreen(
+      {super.key, this.active = true, this.reminderTarget});
 
   final bool active;
+  final ValueNotifier<int?>? reminderTarget;
 
   @override
   State<AdminWholesalersScreen> createState() => _AdminWholesalersScreenState();
@@ -28,6 +33,9 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
   List<Map<String, Object?>> _filtered = [];
   Map<int, WholesalerTotals> _totals = {};
   bool _loading = true;
+  bool _overdueOnly = false;
+  Set<int> _overdueBillCustomers = {};
+  Map<int, Map<String, Object?>> _reminders = {};
 
   String _search = '';
 
@@ -38,6 +46,7 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
   @override
   void initState() {
     super.initState();
+    widget.reminderTarget?.addListener(_openReminderTarget);
     _load();
   }
 
@@ -50,6 +59,7 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
   @override
   void dispose() {
     _searchTimer?.cancel();
+    widget.reminderTarget?.removeListener(_openReminderTarget);
     _searchController.dispose();
     super.dispose();
   }
@@ -66,10 +76,26 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
       if (!mounted) return;
       _wholesalers = rows;
       final totals = await DbHelper.instance.getWholesalerTotals(rows);
+      final reminders = await db.query('wholesaler_reminders');
+      final overdueBills = await db.rawQuery('''
+        SELECT DISTINCT b.wholesaler_id FROM local_bills b
+        WHERE b.deleted_at IS NULL AND b.wholesaler_id IS NOT NULL
+          AND b.will_pay_on < ? AND ROUND(b.total - COALESCE((
+            SELECT SUM(p.amount) FROM payments p
+            WHERE p.bill_id = b.id AND p.deleted_at IS NULL
+          ), 0), 2) > 0
+      ''', [kolkataMidnight(kolkataDate(DateTime.now()))]);
       if (!mounted) return;
       _totals = totals;
+      _overdueBillCustomers = {
+        for (final row in overdueBills) row['wholesaler_id'] as int,
+      };
+      _reminders = {
+        for (final row in reminders) row['wholesaler_id'] as int: row
+      };
       _applySearch();
       setState(() => _loading = false);
+      _openReminderTarget();
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -81,7 +107,11 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
     _filtered = _wholesalers.where((w) {
       final name = (w['name'] as String?)?.toLowerCase() ?? '';
       final firm = (w['firm_name'] as String?)?.toLowerCase() ?? '';
-      return name.contains(_search) || firm.contains(_search);
+      return (name.contains(_search) || firm.contains(_search)) &&
+          (!_overdueOnly ||
+              _isOverdue(w, _totals[w['id']]!) ||
+              (_totals[w['id']]!.due > 0 &&
+                  _overdueBillCustomers.contains(w['id'])));
     }).toList();
   }
 
@@ -246,7 +276,10 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
       );
   }
 
-  Future<void> _recordPayment(Map<String, Object?> w) async {
+  Future<void> _recordPayment(Map<String, Object?> w,
+      {int? collectionAt,
+      double? suggestedAmount,
+      double? collectionExpected}) async {
     try {
       final bills =
           await DbHelper.instance.getOutstandingWholesalerBills(w['id'] as int);
@@ -257,8 +290,10 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
         isScrollControlled: true,
         useSafeArea: true,
         sheetAnimationStyle: STTokens.sheetMotion(context),
-        builder: (_) =>
-            _RecordPaymentSheet(bills: bills, due: totals[w['id']]!.due),
+        builder: (_) => _RecordPaymentSheet(
+            bills: bills,
+            due: totals[w['id']]!.due,
+            suggestedAmount: suggestedAmount),
       );
       if (result == null || !mounted) return;
       await DbHelper.instance.recordWholesalerPayment(
@@ -268,11 +303,240 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
         mode: result['mode'] as String,
         paidOn: result['paid_on'] as int,
         note: result['note'] as String?,
+        collectionAt: collectionAt,
+        collectionExpected: collectionExpected,
       );
+      await refreshWholesalerReminders();
       if (!mounted) return;
       await syncAndReload(_load, waitForCurrent: true);
     } catch (error) {
       if (mounted) snack('Could not record payment: $error', error: true);
+    }
+  }
+
+  void _openReminderTarget() {
+    final target = widget.reminderTarget;
+    if (_loading || !widget.active || target?.value == null) return;
+    final id = target!.value!.abs();
+    final dueNotification = target.value! < 0;
+    target.value = null;
+    final matches = _wholesalers.where((row) => row['id'] == id);
+    if (matches.isNotEmpty) {
+      unawaited(dueNotification
+          ? _recordPayment(matches.first)
+          : _openCollections(matches.first));
+    }
+  }
+
+  Future<void> _saveReminder(int id, Map<String, Object?> changes) async {
+    final db = await DbHelper.instance.db;
+    await db.transaction((txn) async {
+      await txn.rawInsert(
+          'INSERT OR IGNORE INTO wholesaler_reminders(wholesaler_id) VALUES (?)',
+          [id]);
+      await txn.update('wholesaler_reminders', changes,
+          where: 'wholesaler_id = ?', whereArgs: [id]);
+    });
+    await _load();
+    await refreshWholesalerReminders();
+  }
+
+  Future<void> _toggleDueReminder(int id, bool enabled) async {
+    try {
+      if (enabled && !await requestReminderPermission()) {
+        if (mounted) {
+          snack('Allow notifications in Android settings to receive alerts.');
+        }
+      }
+      await _saveReminder(id, {'due_alerts': enabled ? 1 : 0});
+    } catch (_) {
+      if (mounted) snack('Could not update due reminders.', error: true);
+    }
+  }
+
+  Future<void> _saveCollectionSchedule(
+      int id, Map<String, Object?> changes) async {
+    final db = await DbHelper.instance.db;
+    await db.transaction((txn) async {
+      final row = (await txn.query('wholesalers',
+              where: 'id = ? AND deleted_at IS NULL', whereArgs: [id]))
+          .single;
+      final schedule = readCollectionSchedule(row['collection_schedule']);
+      if (changes.containsKey('starts_at')) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final history =
+            Map<String, Object?>.from(schedule['history'] as Map? ?? const {});
+        for (final at
+            in collectionOccurrences(schedule).where((at) => at <= now)) {
+          history.putIfAbsent('$at', () => schedule['amount']);
+        }
+        schedule['history'] = history;
+      }
+      schedule.addAll(changes);
+      await txn.update(
+          'wholesalers',
+          {
+            'collection_schedule': jsonEncode(schedule),
+            'is_dirty': 1,
+            'updated_at': DateTime.now().millisecondsSinceEpoch,
+          },
+          where: 'id = ?',
+          whereArgs: [id]);
+    });
+    await refreshWholesalerReminders();
+    if (mounted) await syncAndReload(_load, waitForCurrent: true);
+  }
+
+  Future<void> _openCollections(Map<String, Object?> w) async {
+    final id = w['id'] as int;
+    try {
+      final db = await DbHelper.instance.db;
+      final settings = readCollectionSchedule(w['collection_schedule']);
+      final expected = (settings['amount'] as num?)?.toDouble() ?? 0;
+      final missed = (settings['missed'] as List? ?? const []).cast<int>();
+      final prior =
+          Map<String, Object?>.from(settings['history'] as Map? ?? const {});
+      double target(int at) => (prior['$at'] as num?)?.toDouble() ?? expected;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final dates = collectionOccurrences(settings).toList();
+      final paidRows = await db.rawQuery('''
+        SELECT collection_at, SUM(amount) AS paid FROM payments
+        WHERE wholesaler_id = ? AND collection_at IS NOT NULL AND deleted_at IS NULL
+        GROUP BY collection_at
+      ''', [id]);
+      final received = {
+        for (final row in paidRows)
+          row['collection_at'] as int: (row['paid'] as num).toDouble()
+      };
+      final states = {
+        for (final row in await db.query('wholesaler_collections',
+            where: 'wholesaler_id = ?', whereArgs: [id]))
+          row['scheduled_at'] as int: row
+      };
+      final history = {
+        ...dates.where((at) => at <= now),
+        ...received.keys,
+        ...states.keys,
+        ...missed,
+        ...prior.keys.map(int.parse),
+      }.toList()
+        ..sort((a, b) => b.compareTo(a));
+      final upcoming = dates.where((at) => at > now).take(1);
+      if (!mounted) return;
+      final choice = await showModalBottomSheet<(String, int)>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (sheetContext) => _WholesalerSheet(
+          title: w['name'] as String,
+          body: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Collection schedule',
+                  style: Theme.of(sheetContext).textTheme.titleMedium),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _reminders[id]?['collection_alerts'] == 1,
+                title: const Text('Collection alerts on this phone'),
+                onChanged: (enabled) =>
+                    Navigator.pop(sheetContext, ('alerts', enabled ? 1 : 0)),
+              ),
+              if (dates.isEmpty)
+                const Text('No recurring collection scheduled.'),
+              for (final at in [...upcoming, ...history.take(12)])
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(DateFormat('dd MMM yyyy, h:mm a').format(
+                      kolkataDate(DateTime.fromMillisecondsSinceEpoch(at)))),
+                  subtitle: Text([
+                    if (target(at) > 0) '${_formatMoney(target(at))} expected',
+                    if (received.containsKey(at))
+                      '${_formatMoney(received[at]!)} received',
+                    if (target(at) > 0 &&
+                        (received[at] ?? 0) >= target(at) - .005)
+                      'Received'
+                    else if (missed.contains(at))
+                      'Not received'
+                    else if (received.containsKey(at))
+                      '${_formatMoney((target(at) - received[at]!).clamp(0, double.infinity).toDouble())} remaining'
+                    else if (states[at]?['snoozed_until'] != null)
+                      'Reminder postponed'
+                    else
+                      (at > now ? 'Upcoming' : 'Awaiting payment'),
+                  ].join(' · ')),
+                  trailing: PopupMenuButton<String>(
+                    tooltip: 'Collection actions',
+                    onSelected: (action) =>
+                        Navigator.pop(sheetContext, (action, at)),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                          value: 'payment', child: Text('Record payment')),
+                      PopupMenuItem(
+                          value: 'missed', child: Text('Mark not received')),
+                      PopupMenuItem(
+                          value: 'snooze', child: Text('Remind me tomorrow')),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(sheetContext),
+                child: const Text('Close')),
+            FilledButton(
+              onPressed: () => Navigator.pop(sheetContext, ('edit', 0)),
+              child: Text(dates.isEmpty ? 'Set schedule' : 'Edit schedule'),
+            ),
+          ],
+        ),
+      );
+      if (choice == null || !mounted) return;
+      final (action, at) = choice;
+      if (action == 'edit') {
+        final changes = await showModalBottomSheet<Map<String, Object?>>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          builder: (_) => _CollectionSettingsSheet(settings: settings),
+        );
+        if (changes != null) {
+          if (changes['starts_at'] != null && settings['starts_at'] == null) {
+            final allowed = await requestReminderPermission();
+            await _saveReminder(id, {'collection_alerts': allowed ? 1 : 0});
+          }
+          await _saveCollectionSchedule(id, changes);
+        }
+      } else if (action == 'payment') {
+        final balance = target(at) - (received[at] ?? 0);
+        await _recordPayment(w,
+            collectionAt: at,
+            suggestedAmount: balance > 0 ? balance : null,
+            collectionExpected: target(at));
+      } else if (action == 'alerts') {
+        if (at == 0 || await requestReminderPermission()) {
+          await _saveReminder(id, {'collection_alerts': at});
+        } else if (mounted) {
+          snack('Allow notifications in Android settings to receive alerts.');
+        }
+      } else if (action == 'missed') {
+        await _saveCollectionSchedule(id, {
+          'missed': {...missed, at}.toList()
+        });
+      } else {
+        await db.rawInsert('''
+          INSERT INTO wholesaler_collections(wholesaler_id, scheduled_at, snoozed_until)
+          VALUES (?, ?, ?)
+          ON CONFLICT(wholesaler_id, scheduled_at) DO UPDATE SET
+            snoozed_until = excluded.snoozed_until
+        ''', [id, at, now + const Duration(days: 1).inMilliseconds]);
+        await refreshWholesalerReminders();
+      }
+    } catch (_) {
+      if (mounted) {
+        snack('Could not update the collection schedule.', error: true);
+      }
     }
   }
 
@@ -356,6 +620,17 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
                       ),
                     ],
                   ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilterChip(
+                      label: const Text('Overdue'),
+                      selected: _overdueOnly,
+                      onSelected: (value) => setState(() {
+                        _overdueOnly = value;
+                        _applySearch();
+                      }),
+                    ),
+                  ),
                   const SizedBox(height: STTokens.space16),
                   if (_loading)
                     const STLoading()
@@ -435,6 +710,8 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
 
   Widget _wholesalerCard(
       Map<String, Object?> wholesaler, WholesalerTotals totals) {
+    final id = wholesaler['id'] as int;
+    final dueAlerts = _reminders[id]?['due_alerts'] == 1;
     final expectedDate = wholesaler['expected_pay_date'] as int?;
     final overdue = _isOverdue(wholesaler, totals);
     final paid = 'Paid ${_formatMoney(totals.paid)}';
@@ -489,6 +766,13 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
                         fontSize: STTokens.stockSubtitleSize)),
               ),
             const SizedBox(height: STTokens.space8),
+            TextButton.icon(
+              onPressed: () => _toggleDueReminder(id, !dueAlerts),
+              icon: Icon(dueAlerts
+                  ? Icons.notifications_active_outlined
+                  : Icons.notifications_off_outlined),
+              label: Text(dueAlerts ? 'Due reminders on' : 'Due reminders off'),
+            ),
             Row(
               children: [
                 Expanded(
@@ -531,6 +815,11 @@ class _AdminWholesalersScreenState extends State<AdminWholesalersScreen>
                   ],
                 ),
               ],
+            ),
+            TextButton.icon(
+              onPressed: () => _openCollections(wholesaler),
+              icon: const Icon(Icons.schedule),
+              label: const Text('Collection schedule'),
             ),
           ],
         ),
@@ -649,9 +938,9 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
       setState(() => _error = 'Name is required');
       return false;
     }
-    final phone = _phoneController.text.trim();
-    if (phone.isNotEmpty && !RegExp(r'^\d{7,15}$').hasMatch(phone)) {
-      setState(() => _error = 'Phone must contain 7 to 15 digits');
+    final phoneError = validateOptionalPhone(_phoneController.text);
+    if (phoneError != null) {
+      setState(() => _error = phoneError);
       return false;
     }
     final gst = _gstController.text.trim();
@@ -725,7 +1014,8 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
             const SizedBox(height: STTokens.space12),
             STFormField(
               controller: _phoneController,
-              hint: 'Phone (digits only)',
+              hint: 'Phone (10 digits)',
+              phoneNumber: true,
               onChanged: (_) => setState(() => _error = null),
             ),
             const SizedBox(height: STTokens.space12),
@@ -801,10 +1091,140 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
   }
 }
 
+class _CollectionSettingsSheet extends StatefulWidget {
+  const _CollectionSettingsSheet({required this.settings});
+
+  final Map<String, Object?> settings;
+
+  @override
+  State<_CollectionSettingsSheet> createState() =>
+      _CollectionSettingsSheetState();
+}
+
+class _CollectionSettingsSheetState extends State<_CollectionSettingsSheet> {
+  late final TextEditingController _amount;
+  late CollectionFrequency _frequency;
+  late DateTime _date;
+  late TimeOfDay _time;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _amount = TextEditingController(
+        text: (widget.settings['amount'] as num?)?.toStringAsFixed(2));
+    _frequency = CollectionFrequency.values
+        .byName(widget.settings['frequency'] as String? ?? 'weekly');
+    final start = widget.settings['starts_at'] as int?;
+    _date = kolkataDate(start == null
+        ? DateTime.now()
+        : DateTime.fromMillisecondsSinceEpoch(start));
+    _time = start == null
+        ? const TimeOfDay(hour: 9, minute: 0)
+        : TimeOfDay.fromDateTime(_date);
+  }
+
+  @override
+  void dispose() {
+    _amount.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final text = _amount.text.trim();
+    final amount = double.tryParse(text);
+    if (!RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(text) ||
+        amount == null ||
+        !amount.isFinite ||
+        amount <= 0) {
+      setState(
+          () => _error = 'Enter an amount above zero with up to 2 decimals.');
+      return;
+    }
+    Navigator.pop(context, {
+      'amount': amount,
+      'frequency': _frequency.name,
+      'starts_at': reminderTimestamp(DateTime.utc(
+          _date.year, _date.month, _date.day, _time.hour, _time.minute)),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => _WholesalerSheet(
+        title: 'Collection schedule',
+        body: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _amount,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                  labelText: 'Expected amount',
+                  prefixText: '₹ ',
+                  errorText: _error),
+            ),
+            DropdownButtonFormField<CollectionFrequency>(
+              initialValue: _frequency,
+              decoration: const InputDecoration(labelText: 'Repeat'),
+              items: [
+                for (final frequency in CollectionFrequency.values)
+                  DropdownMenuItem(
+                      value: frequency,
+                      child: Text(switch (frequency) {
+                        CollectionFrequency.weekly => 'Weekly',
+                        CollectionFrequency.monthly => 'Monthly',
+                        CollectionFrequency.yearly => 'Yearly',
+                      })),
+              ],
+              onChanged: (value) => setState(() => _frequency = value!),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text('Start date · ${DateFormat.yMMMd().format(_date)}'),
+              trailing: const Icon(Icons.calendar_today_outlined),
+              onTap: () async {
+                final picked = await showDatePicker(
+                    context: context,
+                    initialDate: _date,
+                    firstDate: DateTime(2000),
+                    lastDate: DateTime(DateTime.now().year + 30));
+                if (mounted && picked != null) setState(() => _date = picked);
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text('Reminder time · ${_time.format(context)} IST'),
+              trailing: const Icon(Icons.schedule),
+              onTap: () async {
+                final picked =
+                    await showTimePicker(context: context, initialTime: _time);
+                if (mounted && picked != null) setState(() => _time = picked);
+              },
+            ),
+          ],
+        ),
+        actions: [
+          if (widget.settings['starts_at'] != null)
+            TextButton(
+                onPressed: () => Navigator.pop(
+                    context, <String, Object?>{'starts_at': null}),
+                child: const Text('Stop schedule')),
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(onPressed: _save, child: const Text('Save')),
+        ],
+      );
+}
+
 class _RecordPaymentSheet extends StatefulWidget {
   final List<Map<String, Object?>> bills;
   final double due;
-  const _RecordPaymentSheet({required this.bills, required this.due});
+  final double? suggestedAmount;
+  const _RecordPaymentSheet(
+      {required this.bills, required this.due, this.suggestedAmount});
 
   @override
   State<_RecordPaymentSheet> createState() => _RecordPaymentSheetState();
@@ -823,6 +1243,7 @@ class _RecordPaymentSheetState extends State<_RecordPaymentSheet> {
   void initState() {
     super.initState();
     _paidOn = DateTime.now().millisecondsSinceEpoch;
+    _amountController.text = widget.suggestedAmount?.toStringAsFixed(2) ?? '';
     if (widget.bills.length == 1) {
       _billId = widget.bills.single['id'] as int;
     }
@@ -837,7 +1258,7 @@ class _RecordPaymentSheetState extends State<_RecordPaymentSheet> {
 
   bool _validate() {
     final amount = double.tryParse(_amountController.text.trim());
-    if (amount == null || amount <= 0) {
+    if (amount == null || !amount.isFinite || amount <= 0) {
       setState(() => _error = 'Enter a valid amount');
       return false;
     }

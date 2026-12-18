@@ -28,7 +28,7 @@ void main() {
   test('upgrades v24 with purchase ledger tables and keeps existing data',
       () async {
     final db = await DbHelper.instance.db;
-    expect(await db.getVersion(), 25);
+    expect(await db.getVersion(), 26);
     expect(await db.query('legacy_data'), [
       {'id': 1, 'value': 'preserved'}
     ]);

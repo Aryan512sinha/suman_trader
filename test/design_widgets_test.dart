@@ -93,6 +93,8 @@ void main() {
           padding: EdgeInsets.all(16),
           child: STStockCard(
             photo: SizedBox.expand(),
+            description:
+                'Chemical Apple Trans Red with a longer product description',
             title: 'Very long custom colour name',
             subtitle: 'Ship Chura · 2.12',
             matchLabel: 'Match 0.90',
@@ -105,7 +107,14 @@ void main() {
     expect(find.text('In stock'), findsNothing);
     expect(find.text('Match 0.90'), findsOneWidget);
     expect(find.text('Sell'), findsOneWidget);
-    expect(tester.getSize(find.byType(STStockCard)).height, lessThan(115));
+    final description =
+        find.text('Chemical Apple Trans Red with a longer product description');
+    expect(tester.widget<Text>(description).maxLines, 2);
+    expect(
+        tester.getTopLeft(description).dy,
+        lessThan(
+            tester.getTopLeft(find.text('Very long custom colour name')).dy));
+    expect(tester.getSize(find.byType(STStockCard)).height, lessThan(140));
     expect(tester.takeException(), isNull);
   });
 }

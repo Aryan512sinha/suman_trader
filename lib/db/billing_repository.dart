@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'db_helper.dart';
 import '../models/shop_profile.dart';
+import '../services/phone_number.dart';
 
 class BillingRepository {
   static const _receivedAmount = '''
@@ -114,6 +115,7 @@ class BillingRepository {
   }
 
   Future<void> saveShopProfile(ShopProfile profile) async {
+    checkOptionalPhone(_optionalText(profile.phone));
     await _ensureShopProfileTable();
     await _saveLocalShopProfile(profile);
     final client = _authenticatedClient;

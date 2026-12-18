@@ -307,6 +307,41 @@ void main() {
     }
   });
 
+  testWidgets('wholesale bundle can add multiple individual box variants',
+      (tester) async {
+    await tester.runAsync(() async {
+      final helper = DbHelper.instance;
+      final id = await helper.createBoxInventory(
+        cover: Bangle(imagePath: '', description: 'Bundle variants',
+            color: 'Red', size: "2'4"),
+        sealedBoxes: 2,
+        isBundle: true,
+        variants: const [
+          BoxVariant(color: 'Red', size: "2'4", setsPerBox: 0, boxesPerBundle: 10),
+          BoxVariant(color: 'Red', size: "2'6", setsPerBox: 0, boxesPerBundle: 10),
+        ],
+      );
+      final cover = (await helper.getStockItem(id))!;
+      await tester.pumpWidget(MaterialApp(
+          theme: STTheme.light, home: AdminBillScreen(initialBangle: cover)));
+      for (var i = 0; i < 100 &&
+          find.text('Add another colour / size').evaluate().isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Open bundle · single box'), findsOneWidget);
+    final add = find.text('Add another colour / size');
+    await tester.ensureVisible(add);
+    await tester.pumpAndSettle();
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(find.text('Open bundle · single box'), findsNWidgets(2));
+    expect(find.text('Box colour and size'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+
   test('loose box sale opens a box and preserves its remaining variants',
       () async {
     final customerId = await DbHelper.instance.saveBillCustomer(
@@ -532,13 +567,18 @@ void main() {
 
     await tester.fling(find.byType(PageView), const Offset(550, 0), 1200);
     await tester.pumpAndSettle();
+    final pill = find.byKey(const ValueKey('bottom-navigation-pill'));
+    final initialPillX = tester.getCenter(pill).dx;
     expect(find.byType(AdminBillScreen, skipOffstage: false), findsOneWidget);
     await tester.tap(find.text('Bill').last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     final pager = tester.widget<PageView>(find.byType(PageView)).controller!;
     expect(pager.page, inExclusiveRange(0, 1));
+    final slidingPillX = tester.getCenter(pill).dx;
+    expect(slidingPillX, greaterThan(initialPillX));
     await tester.pumpAndSettle();
+    expect(tester.getCenter(pill).dx, greaterThan(slidingPillX));
     expect(find.text('Choose retailer'), findsOneWidget);
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
@@ -803,6 +843,24 @@ void main() {
     expect(sameOption('Teal', ' teal '), isTrue);
     expect(isCustomOption('Teal', kColors), isTrue);
     expect(isCustomOption('RED', kColors), isFalse);
+  });
+
+  testWidgets('sign-in shows progress and restores the button on failure',
+      (tester) async {
+    final cloudReady = Completer<bool>();
+    await tester.pumpWidget(
+        MaterialApp(home: LoginScreen(cloudReady: cloudReady.future)));
+    final login = find.text('Login as Admin');
+    await tester.ensureVisible(login);
+    await tester.tap(login);
+    await tester.pump();
+    expect(find.text('Signing in…'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('Still connecting…'), findsOneWidget);
+    cloudReady.complete(false);
+    await tester.pumpAndSettle();
+    expect(login, findsOneWidget);
+    expect(find.text('Cloud sign-in is unavailable.'), findsOneWidget);
   });
 
   testWidgets('login labels and inputs stay dark under ThemeMode.dark',

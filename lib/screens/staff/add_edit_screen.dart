@@ -1,4 +1,5 @@
 // Replace your existing add_edit_screen.dart with this file (same folder).
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -63,6 +64,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
   String? _customError;
   String _initialSignature = '';
   bool _saving = false;
+  bool _saved = false;
   bool _processingPhoto = false;
   bool _popCommitted = false;
   bool _bundleMode = false;
@@ -101,7 +103,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
         ..._savedSizes,
         ..._extraSizes,
         if (_size.value.isNotEmpty) _size.value,
-      ]);
+      ]).where((size) => size.trim().toLowerCase() != 'bundle of 20').toList();
 
   @override
   void initState() {
@@ -453,18 +455,36 @@ class _AddEditScreenState extends State<AddEditScreen> {
         saved = b;
       }
 
+      if (!mounted) return;
+      if (!MediaQuery.disableAnimationsOf(context)) {
+        setState(() => _saved = true);
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+        if (!mounted) return;
+      }
       if (Supabase.instance.isInitialized &&
           Supabase.instance.client.auth.currentUser != null) {
-        try {
-          await SyncService.instance.push();
-        } catch (error) {
-          _snack('Saved on this phone; cloud sync failed: $error');
-        }
+        final messenger = ScaffoldMessenger.of(context);
+        unawaited(_syncSavedStock(messenger));
       }
       _commitPop(saved);
     } catch (error) {
       if (mounted) setState(() => _saving = false);
       _snack('Could not save bangle: $error');
+    }
+  }
+
+  Future<void> _syncSavedStock(ScaffoldMessengerState messenger) async {
+    String? failure;
+    try {
+      final result = await SyncService.instance.sync(waitForCurrent: true);
+      if (!result.isOk) failure = result.message;
+    } catch (error) {
+      failure = error.toString();
+    }
+    if (failure != null && messenger.mounted) {
+      messenger.showSnackBar(SnackBar(
+        content: Text('Saved on this phone; $failure'),
+      ));
     }
   }
 
@@ -557,9 +577,10 @@ class _AddEditScreenState extends State<AddEditScreen> {
                             if (value != null) _type.value = value;
                           },
                         ),
-                        if (!_showBoxEditor) ...[
+                        if (!_showBoxEditor && _inventory?.isBundle != true) ...[
                           const SizedBox(height: 20),
-                          Text('Colour', style: theme.textTheme.bodySmall),
+                          Text(_boxManaged ? 'Product colour' : 'Colour',
+                              style: theme.textTheme.bodySmall),
                           const SizedBox(height: 8),
                           _OptionChips(
                             value: _color,
@@ -571,7 +592,8 @@ class _AddEditScreenState extends State<AddEditScreen> {
                           ),
                           if (_editingOption == 'color') _customField('color'),
                           const SizedBox(height: 20),
-                          Text('Size', style: theme.textTheme.bodySmall),
+                          Text(_boxManaged ? 'Product size' : 'Size',
+                              style: theme.textTheme.bodySmall),
                           const SizedBox(height: 8),
                           _OptionChips(
                             value: _size,
@@ -658,8 +680,14 @@ class _AddEditScreenState extends State<AddEditScreen> {
                               showBoxCount: !_configureLegacyBoxes,
                               wholeOnly: _wholeOnly,
                             ),
-                        ] else if (_boxManaged)
-                          _boxSummary(theme)
+                        ] else if (_boxManaged) ...[
+                          OutlinedButton.icon(
+                            onPressed: () => _editLooseVariant(),
+                            icon: const Icon(Icons.add),
+                            label: const Text('Add colour / size'),
+                          ),
+                          _boxSummary(theme),
+                        ]
                         else ...[
                           _QuantityField(
                             label: 'Sets',
@@ -693,24 +721,43 @@ class _AddEditScreenState extends State<AddEditScreen> {
                     16,
                     12 + MediaQuery.viewInsetsOf(context).bottom,
                   ),
-                  child: FilledButton.icon(
-                    onPressed: _saving || _processingPhoto ? null : _save,
-                    icon: _saving || _processingPhoto
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.save_outlined),
-                    label: Text(
-                      _processingPhoto
-                          ? 'Analyzing photo...'
-                          : _saving
-                              ? 'Saving...'
-                              : 'Save',
+                  child: TweenAnimationBuilder<double>(
+                    key: ValueKey(_saved),
+                    tween: Tween(begin: _saved ? .94 : 1.0, end: 1.0),
+                    duration: _saved
+                        ? const Duration(milliseconds: 220)
+                        : Duration.zero,
+                    curve: Curves.easeOutBack,
+                    builder: (_, scale, child) =>
+                        Transform.scale(scale: scale, child: child),
+                    child: FilledButton.icon(
+                      onPressed: _saving || _processingPhoto ? null : _save,
+                      icon: _saved
+                          ? const Icon(Icons.check)
+                          : _saving || _processingPhoto
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.save_outlined),
+                      label: Text(
+                        _saved
+                            ? 'Saved'
+                            : _processingPhoto
+                                ? 'Analyzing photo...'
+                                : _saving
+                                    ? 'Saving...'
+                                    : 'Save',
+                      ),
+                      style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(52),
+                          disabledBackgroundColor:
+                              _saved ? STTokens.primary : null,
+                          disabledForegroundColor:
+                              _saved ? STTokens.surface : null),
                     ),
-                    style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(52)),
                   ),
                 ),
               ),
@@ -723,15 +770,21 @@ class _AddEditScreenState extends State<AddEditScreen> {
 
   Widget _boxSummary(ThemeData theme) {
     final inv = _inventory!;
+    final loose = inv.variants.fold<int>(
+        0, (total, variant) => total + inv.remainingFor(variant));
     if (inv.isWholeOnly) {
-      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Whole boxes by colour and size'), for (final v in inv.variants) _variantCorrection(inv, v)]);
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Whole boxes by colour and size · $loose loose boxes'),
+        for (final variant in inv.variants) _variantCorrection(inv, variant),
+      ]);
     }
     if (inv.isBundle) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Text('Bundle of 20', style: theme.textTheme.titleSmall),
           Text(
-            'Sealed bundles: ${inv.sealedBoxes} · Open bundles: ${inv.totalOpenBoxes}',
+            'Sealed bundles: ${inv.sealedBoxes} · Open bundles: ${inv.totalOpenBoxes} · Loose boxes: $loose',
             style: theme.textTheme.titleSmall,
           ),
           const SizedBox(height: 12),
@@ -761,7 +814,7 @@ class _AddEditScreenState extends State<AddEditScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Sealed boxes: ${inv.sealedBoxes} · Open boxes: ${inv.totalOpenBoxes}',
+          'Sealed boxes: ${inv.sealedBoxes} · Open boxes: ${inv.totalOpenBoxes} · Loose sets: $loose',
           style: theme.textTheme.titleSmall,
         ),
         const SizedBox(height: 12),
@@ -783,6 +836,11 @@ class _AddEditScreenState extends State<AddEditScreen> {
                       ),
                     ],
                   ),
+                ),
+                IconButton(
+                  tooltip: 'Edit colour / size',
+                  onPressed: () => _editLooseVariant(variant),
+                  icon: const Icon(Icons.edit_outlined),
                 ),
                 IconButton(
                   tooltip: 'Remove one ${variant.color} ${variant.size} set',
@@ -830,7 +888,92 @@ class _AddEditScreenState extends State<AddEditScreen> {
     );
   }
 
-  Widget _variantCorrection(BoxInventory inv, BoxVariant variant) => Row(children: [Expanded(child: Text('${variant.color} · ${variant.size}: ${inv.availableFor(variant)} boxes')), IconButton(tooltip: 'Remove one box', onPressed: inv.remainingFor(variant) == 0 ? null : () => _adjustBoxStock('remove_set', color: variant.color, size: variant.size), icon: const Icon(Icons.remove_circle_outline)), IconButton(tooltip: 'Add one loose box', onPressed: () => _adjustBoxStock('add_set', color: variant.color, size: variant.size), icon: const Icon(Icons.add_circle_outline))]);
+  Widget _variantCorrection(BoxInventory inv, BoxVariant variant) => Row(children: [Expanded(child: Text('${variant.color} · ${variant.size}: ${inv.availableFor(variant)} boxes')), IconButton(tooltip: 'Edit colour / size', onPressed: () => _editLooseVariant(variant), icon: const Icon(Icons.edit_outlined)), IconButton(tooltip: 'Remove one box', onPressed: inv.remainingFor(variant) == 0 ? null : () => _adjustBoxStock('remove_set', color: variant.color, size: variant.size), icon: const Icon(Icons.remove_circle_outline)), IconButton(tooltip: 'Add one loose box', onPressed: () => _adjustBoxStock('add_set', color: variant.color, size: variant.size), icon: const Icon(Icons.add_circle_outline))]);
+
+  Future<void> _editLooseVariant([BoxVariant? original]) async {
+    final inventory = _inventory!;
+    final unit = inventory.isBundle || inventory.isWholeOnly ? 'box' : 'set';
+    final inventories = await DbHelper.instance.getBoxInventories();
+    if (!mounted) return;
+    final variants = inventories.values.expand((stock) => stock.variants);
+    final colors = buildOptions(_colors, variants.map((variant) => variant.color));
+    final sizes = buildOptions(_sizes, variants.map((variant) => variant.size))
+        .where((size) => !sameOption(size, 'Bundle of 20'));
+    final form = GlobalKey<FormState>();
+    String? color = colors.where((value) => original != null && sameOption(value, original.color)).firstOrNull;
+    String? size = sizes.where((value) => original != null && sameOption(value, original.size)).firstOrNull;
+    final variant = await showDialog<(String, String)>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        scrollable: true,
+        title: Text(original == null ? 'Add colour / size' : 'Edit colour / size'),
+        content: Form(
+          key: form,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            if (original != null)
+              const Text('This changes the variant in existing loose stock and the saved sealed recipe. Quantities stay the same.'),
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: color,
+              decoration: const InputDecoration(labelText: 'Colour'),
+              items: [
+                for (final option in colors)
+                  DropdownMenuItem(value: option, child: Text(option)),
+              ],
+              onChanged: (value) => color = value,
+              validator: (value) => value == null ? 'Choose a colour' : null,
+            ),
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: size,
+              decoration: const InputDecoration(labelText: 'Size'),
+              items: [
+                for (final option in sizes)
+                  DropdownMenuItem(value: option, child: Text(option)),
+              ],
+              onChanged: (value) => size = value,
+              validator: (value) => value == null ? 'Choose a size' : null,
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) {
+                Navigator.pop(dialogContext, (color!, size!));
+              }
+            },
+            child: Text(original == null ? 'Add one loose $unit' : 'Save variant'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || variant == null) return;
+    if (original != null) {
+      try {
+        final updated = await DbHelper.instance.renameBoxVariant(
+            widget.bangle!.id!, original, variant.$1, variant.$2);
+        if (!mounted) return;
+        setState(() => _inventory = updated);
+        if (Supabase.instance.isInitialized &&
+            Supabase.instance.client.auth.currentUser != null) {
+          await _syncSavedStock(ScaffoldMessenger.of(context));
+        }
+      } catch (error) {
+        if (mounted) _snack('Could not edit variant: $error');
+      }
+      return;
+    }
+    final existing = inventory.variants.where((entry) =>
+        sameOption(entry.color, variant.$1) && sameOption(entry.size, variant.$2));
+    await _adjustBoxStock('add_set',
+        color: existing.firstOrNull?.color ?? variant.$1,
+        size: existing.firstOrNull?.size ?? variant.$2);
+  }
 
   Future<void> _adjustBoxStock(
     String action, {
@@ -838,15 +981,19 @@ class _AddEditScreenState extends State<AddEditScreen> {
     String? size,
   }) async {
     final isRemoval = action.startsWith('remove_');
+    final inventory = _inventory!;
+    final unit = inventory.isBundle || inventory.isWholeOnly ? 'box' : 'set';
     final subject = action == 'remove_box'
         ? 'one sealed container, or the first open container if no sealed stock remains'
-        : 'one $color $size set from the first open box containing it';
+        : 'one $color $size $unit';
     if (isRemoval) {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: Text(
-              action == 'remove_box' ? 'Remove a whole box?' : 'Remove a set?'),
+              action == 'remove_box'
+                  ? (inventory.isBundle ? 'Remove a sealed bundle?' : 'Remove a whole box?')
+                  : 'Remove one $unit?'),
           content: Text('This removes $subject from stock.'),
           actions: [
             TextButton(

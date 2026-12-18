@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 export '../services/bill_pdf_service.dart' show formatIndianMoney;
 
 import '../constants.dart';
+import '../services/phone_number.dart';
 import '../screens/auth/login_screen.dart';
 import '../state/auth_session.dart';
 import '../widgets/st_logo.dart';
@@ -574,6 +575,7 @@ class STStockCard extends StatelessWidget {
     required this.subtitle,
     required this.sets,
     required this.boxes,
+    this.description,
     this.dotColor,
     this.status,
     this.matchLabel,
@@ -594,6 +596,7 @@ class STStockCard extends StatelessWidget {
   final String subtitle;
   final int sets;
   final int boxes;
+  final String? description;
   final Color? dotColor;
   final STStatus? status;
   final String? matchLabel;
@@ -674,13 +677,31 @@ class STStockCard extends StatelessWidget {
     );
     return STCard(
       onTap: onTap,
-      padding: const EdgeInsets.all(STTokens.space12),
+      padding: const EdgeInsets.all(10),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final narrow = constraints.maxWidth < 210;
+          final narrow = constraints.maxWidth < 210 ||
+              (showSell &&
+                  constraints.maxWidth < 280 &&
+                  MediaQuery.textScalerOf(context).scale(16) >= 20);
           return Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (description case final text?) ...[
+                Tooltip(
+                  message: text,
+                  triggerMode: TooltipTriggerMode.tap,
+                  child: Text(text,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 15,
+                          height: 1.15,
+                          fontWeight: FontWeight.w600)),
+                ),
+                const SizedBox(height: STTokens.space4),
+              ],
               Row(
                 children: [
                   ClipRRect(
@@ -727,7 +748,7 @@ class STStockCard extends StatelessWidget {
                           FittedBox(fit: BoxFit.scaleDown, child: badge),
                         if (detail case final detail?)
                           Text(detail,
-                              maxLines: 3,
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                   color: STTokens.inkSoft,
@@ -780,11 +801,13 @@ class STBottomNav extends StatelessWidget {
     required this.items,
     required this.index,
     required this.onTap,
+    this.pager,
   });
 
   final List<STNavItem> items;
   final int index;
   final ValueChanged<int> onTap;
+  final PageController? pager;
 
   @override
   Widget build(BuildContext context) {
@@ -799,54 +822,88 @@ class STBottomNav extends StatelessWidget {
           ),
         ),
       ),
-      child: Row(
+      child: Stack(
+        fit: StackFit.expand,
         children: [
-          for (var itemIndex = 0; itemIndex < items.length; itemIndex++)
-            Expanded(
-              child: InkWell(
-                onTap: () => onTap(itemIndex),
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            width: 54,
-                            height: 30,
-                            decoration: BoxDecoration(
-                              borderRadius:
-                                  BorderRadius.circular(STTokens.radiusPill),
-                              color: itemIndex == index
-                                  ? STTokens.primaryTint
-                                  : STTokens.transparent,
+          LayoutBuilder(builder: (context, constraints) {
+            final width = constraints.maxWidth / items.length;
+            final pillWidth = width < 54 ? width : 54.0;
+            final top = ((constraints.maxHeight -
+                        30 -
+                        MediaQuery.textScalerOf(context)
+                                .scale(STTokens.bottomNavLabelSize) *
+                            1.2) /
+                    2)
+                .clamp(0.0, constraints.maxHeight)
+                .toDouble();
+            Widget pill(double page) => PositionedDirectional(
+                key: const ValueKey('bottom-navigation-pill'),
+                start: width * page + (width - pillWidth) / 2,
+                top: top,
+                width: pillWidth,
+                height: 30,
+                child: IgnorePointer(
+                    child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: STTokens.primaryTint,
+                    borderRadius: BorderRadius.circular(STTokens.radiusPill),
+                  ),
+                )));
+            final controller = pager;
+            if (controller == null || MediaQuery.disableAnimationsOf(context)) {
+              return Stack(children: [pill(index.toDouble())]);
+            }
+            return AnimatedBuilder(
+              animation: controller,
+              builder: (_, __) => Stack(children: [
+                pill((controller.hasClients ? controller.page : null)
+                        ?.clamp(0.0, items.length - 1.0)
+                        .toDouble() ??
+                    index.toDouble()),
+              ]),
+            );
+          }),
+          Row(children: [
+            for (var itemIndex = 0; itemIndex < items.length; itemIndex++)
+              Expanded(
+                child: InkWell(
+                  onTap: () => onTap(itemIndex),
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            SizedBox(
+                              width: 54,
+                              height: 30,
+                              child: Icon(items[itemIndex].icon,
+                                  color: itemIndex == index
+                                      ? STTokens.primary
+                                      : STTokens.inkSoft),
                             ),
-                            child: Icon(items[itemIndex].icon,
+                            Text(
+                              items[itemIndex].label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
                                 color: itemIndex == index
                                     ? STTokens.primary
-                                    : STTokens.inkSoft),
-                          ),
-                          Text(
-                            items[itemIndex].label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: itemIndex == index
-                                  ? STTokens.primary
-                                  : STTokens.inkSoft,
-                              fontSize: STTokens.bottomNavLabelSize,
-                              fontWeight: itemIndex == index
-                                  ? STTokens.boldWeight
-                                  : STTokens.regularWeight,
+                                    : STTokens.inkSoft,
+                                fontSize: STTokens.bottomNavLabelSize,
+                                fontWeight: itemIndex == index
+                                    ? STTokens.boldWeight
+                                    : STTokens.regularWeight,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
+          ]),
         ],
       ),
     );
@@ -1135,12 +1192,14 @@ class STFormField extends StatelessWidget {
     required this.hint,
     this.onChanged,
     this.readOnly = false,
+    this.phoneNumber = false,
   });
 
   final TextEditingController controller;
   final String hint;
   final ValueChanged<String>? onChanged;
   final bool readOnly;
+  final bool phoneNumber;
 
   @override
   Widget build(BuildContext context) {
@@ -1149,6 +1208,8 @@ class STFormField extends StatelessWidget {
       child: TextField(
         controller: controller,
         readOnly: readOnly,
+        keyboardType: phoneNumber ? TextInputType.number : null,
+        inputFormatters: phoneNumber ? phoneNumberFormatters : null,
         onChanged: onChanged,
         decoration: InputDecoration(
           hintText: hint,

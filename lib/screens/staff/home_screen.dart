@@ -138,28 +138,56 @@ class _HomeScreenState extends State<HomeScreen>
     if (mounted) _stock.replaceAll(data);
   }
 
-  Future<void> _delete(Bangle b) async {
-    final originalRow = await DbHelper.instance.getStockItem(b.id!);
-    if (originalRow == null || !mounted) return;
-    final original = await readIfExists(b.imagePath);
-    final thumbnail = await readIfExists(thumbnailPathFor(b.imagePath));
-    await DbHelper.instance.delete(b.id!);
-    await deleteImageFiles(b.imagePath);
-    if (!mounted) return;
-    _stock.remove(b.id!);
+  final _deleting = <int>{};
+  final _collapsing = <int>{};
+  final _restoring = <int>{};
 
-    _showUndoSnack(
-      'Deleted ${b.color} ${b.size}',
-      () async {
-        await restoreImageFiles(
-          path: b.imagePath,
-          original: original,
-          thumbnail: thumbnail,
+  Future<void> _delete(Bangle b) async {
+    final id = b.id!;
+    if (!_deleting.add(id)) return;
+    try {
+      final originalRow = await DbHelper.instance.getStockItem(b.id!);
+      if (originalRow == null || !mounted) return;
+      final original = await readIfExists(b.imagePath);
+      final thumbnail = await readIfExists(thumbnailPathFor(b.imagePath));
+      await DbHelper.instance.delete(b.id!);
+      await deleteImageFiles(b.imagePath);
+      if (!mounted) return;
+      if (!MediaQuery.disableAnimationsOf(context)) {
+        setState(() {
+          _restoring.remove(id);
+          _collapsing.add(id);
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        if (!mounted) return;
+        _collapsing.remove(id);
+      }
+      _stock.remove(b.id!);
+
+      _showUndoSnack(
+        'Deleted ${b.color} ${b.size}',
+        () async {
+          await restoreImageFiles(
+            path: b.imagePath,
+            original: original,
+            thumbnail: thumbnail,
+          );
+          await DbHelper.instance.restore(originalRow);
+          if (mounted) {
+            if (!MediaQuery.disableAnimationsOf(context)) _restoring.add(id);
+            _stock.upsert(b);
+          }
+        },
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not delete stock: $error')),
         );
-        await DbHelper.instance.restore(originalRow);
-        if (mounted) _stock.upsert(b);
-      },
-    );
+      }
+    } finally {
+      _deleting.remove(id);
+    }
   }
 
   void _showUndoSnack(String message, Future<void> Function() undo) {
@@ -364,7 +392,24 @@ class _HomeScreenState extends State<HomeScreen>
 
   Widget _tile(Bangle bangle, double? score) => RepaintBoundary(
         key: ValueKey(bangle.id),
-        child: _slidableCard(bangle, score),
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(
+            begin: _restoring.contains(bangle.id) ? 0.0 : 1.0,
+            end: _collapsing.contains(bangle.id) ? 0.0 : 1.0,
+          ),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 200),
+          curve: Curves.easeInOut,
+          onEnd: () => _restoring.remove(bangle.id),
+          builder: (_, value, child) => ClipRect(
+            child: Align(
+                alignment: Alignment.topCenter,
+                heightFactor: value,
+                child: Opacity(opacity: value, child: child)),
+          ),
+          child: _slidableCard(bangle, score),
+        ),
       );
 
   Widget _filters() {
@@ -438,12 +483,31 @@ class _HomeScreenState extends State<HomeScreen>
         motion: const DrawerMotion(),
         extentRatio: 0.25,
         children: [
-          SlidableAction(
+          CustomSlidableAction(
             onPressed: (_) => _delete(b),
             backgroundColor: STTokens.danger,
             foregroundColor: STTokens.surface,
-            icon: Icons.delete_outline,
-            label: 'Delete',
+            child: Builder(builder: (context) {
+              const content = Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.delete_outline),
+                Text('Delete'),
+              ]);
+              final animation = Slidable.of(context)?.animation;
+              if (animation == null ||
+                  MediaQuery.disableAnimationsOf(context)) {
+                return content;
+              }
+              return AnimatedBuilder(
+                  animation: animation,
+                  child: content,
+                  builder: (_, child) {
+                    final revealed = (animation.value / .25).clamp(0.0, 1.0);
+                    return Opacity(
+                        opacity: revealed,
+                        child: Transform.scale(
+                            scale: .85 + revealed * .15, child: child));
+                  });
+            }),
           ),
         ],
       ),
@@ -454,10 +518,6 @@ class _HomeScreenState extends State<HomeScreen>
         heroTag: 'bangle-image-${b.id ?? 'new'}',
         onTap: () => _openForm(b),
         showSell: false,
-        detail: [
-          if (b.description.trim().isNotEmpty) b.description.trim(),
-          if (b.id != null) 'Code #${b.id}',
-        ].join('\n'),
       ),
     );
   }

@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../design/st_widgets.dart';
+import '../../services/wholesaler_reminders.dart';
+import 'package:flutter/services.dart';
 import 'admin_bill_screen.dart';
 import 'admin_income_screen.dart';
 import 'admin_inventory_screen.dart';
@@ -16,10 +18,34 @@ class AdminShell extends StatefulWidget {
 
 class _AdminShellState extends State<AdminShell> {
   final _pager = PageController();
+  final _reminderTarget = ValueNotifier<int?>(null);
   int _index = 0;
 
   @override
+  void initState() {
+    super.initState();
+    reminderChannel.setMethodCallHandler((call) async {
+      if (call.method == 'targetAvailable') await _takeReminder();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _takeReminder());
+  }
+
+  Future<void> _takeReminder() async {
+    try {
+      final id = await reminderChannel.invokeMethod<int>('takeTarget');
+      if (mounted && id != null && _pager.hasClients) {
+        _reminderTarget.value = id;
+        _pager.jumpToPage(2);
+      }
+    } on MissingPluginException {
+      // Wholesaler notification navigation is Android-only.
+    }
+  }
+
+  @override
   void dispose() {
+    reminderChannel.setMethodCallHandler(null);
+    _reminderTarget.dispose();
     _pager.dispose();
     super.dispose();
   }
@@ -45,7 +71,8 @@ class _AdminShellState extends State<AdminShell> {
             child: switch (index) {
           0 => const AdminInventoryScreen(),
           1 => AdminBillScreen(active: _index == index),
-          2 => AdminWholesalersScreen(active: _index == index),
+          2 => AdminWholesalersScreen(
+              active: _index == index, reminderTarget: _reminderTarget),
           3 => AdminSupplierPurchasesScreen(active: _index == index),
           _ => AdminIncomeScreen(active: _index == index),
         }),
@@ -53,6 +80,7 @@ class _AdminShellState extends State<AdminShell> {
       bottomNavigationBar: SafeArea(
         top: false,
         child: STBottomNav(
+          pager: _pager,
           index: _index,
           onTap: _select,
           items: const [

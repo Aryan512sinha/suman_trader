@@ -167,6 +167,12 @@ void main() {
           deleted_at INTEGER
         )
       ''');
+      await db.execute('''
+        CREATE TABLE supplier_purchases(id INTEGER PRIMARY KEY, is_dirty INTEGER)
+      ''');
+      await db.execute('''
+        CREATE TABLE supplier_purchase_payments(id INTEGER PRIMARY KEY, is_dirty INTEGER)
+      ''');
       final now = DateTime.now().millisecondsSinceEpoch;
       await db.insert('bangles', {
         'id': 1,
@@ -356,6 +362,7 @@ void main() {
           'id': 'w',
           'name': 'Remote wholesaler',
           'opening_due': null,
+          'collection_schedule': {'amount': 5000, 'frequency': 'weekly'},
           'created_at': created,
           'updated_at': created
         }
@@ -403,6 +410,7 @@ void main() {
           'amount': 4000,
           'mode': 'online',
           'paid_on': paid,
+          'collection_at': created,
           'created_at': paid,
           'updated_at': paid
         },
@@ -467,11 +475,18 @@ void main() {
     expect(imported.errors, isEmpty);
     expect(imported.warnings, isEmpty);
     expect(await db.query('local_bill_items'), hasLength(1));
+    expect(
+      (await db.query('payments', where: 'remote_id = ?', whereArgs: ['p']))
+          .single['collection_at'],
+      DateTime.parse(created).millisecondsSinceEpoch,
+    );
     expect((await db.query('bangles')).single['is_deleted'], 1);
     final bills = await db.query('local_bills');
     final billId = bills.single['id'] as int;
     final wholesalers = await db.query('wholesalers');
     expect(wholesalers.single['opening_due'], 125.75);
+    expect(jsonDecode(wholesalers.single['collection_schedule'] as String),
+        {'amount': 5000, 'frequency': 'weekly'});
     final totals = (await DbHelper.instance.getWholesalerTotals(wholesalers))
         .values
         .single;

@@ -54,7 +54,7 @@ void main() {
     expect(row['is_dirty'], 1);
   });
 
-  test('recording a payment persists amount, mode, and received date',
+  test('recording a collection payment keeps its date on the normal receipt',
       () async {
     final wholesalerId = await DbHelper.instance.saveWholesaler(
       name: 'Payment Test',
@@ -66,6 +66,7 @@ void main() {
       amount: 1250,
       mode: 'online',
       paidOn: paidOn,
+      collectionAt: paidOn - const Duration(days: 1).inMilliseconds,
       note: 'Transfer',
     );
     final payment =
@@ -75,7 +76,19 @@ void main() {
     expect(payment['amount'], 1250);
     expect(payment['mode'], 'online');
     expect(payment['paid_on'], paidOn);
+    expect(payment['collection_at'],
+        paidOn - const Duration(days: 1).inMilliseconds);
     expect(payment['is_dirty'], 1);
+    await expectLater(
+      DbHelper.instance.recordWholesalerPayment(
+        wholesalerId: wholesalerId,
+        amount: 1250,
+        paidOn: paidOn,
+        collectionAt: payment['collection_at'] as int,
+        collectionExpected: 1250,
+      ),
+      throwsStateError,
+    );
   });
 
   test('due, paid, and overdue calculations include recorded payments', () {
@@ -240,7 +253,8 @@ void main() {
     expect(await db.query('payments'), isEmpty);
   });
 
-  test('bill-only charges persist without increasing income or product due', () async {
+  test('bill-only charges persist without increasing income or product due',
+      () async {
     final id = await createBill(paid: 10000, transportation: 200, packing: 100);
     final bill = (await BillingRepository().getBill(id))!;
     expect(bill['transportation_charge'], 200);

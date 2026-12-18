@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../design/st_widgets.dart';
 import '../../db/billing_repository.dart';
 import '../../models/shop_profile.dart';
+import '../../services/phone_number.dart';
 import '../../theme/app_colors.dart';
 
 class ShopDetailsScreen extends StatefulWidget {
@@ -95,11 +96,13 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
   }
 
   Widget _field(String label, TextEditingController controller,
-      {int maxLines = 1}) {
+      {int maxLines = 1, bool phoneNumber = false}) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: TextFormField(
         controller: controller,
+        keyboardType: phoneNumber ? TextInputType.number : null,
+        inputFormatters: phoneNumber ? phoneNumberFormatters : null,
         maxLines: maxLines,
         decoration: InputDecoration(
           labelText: label,
@@ -107,11 +110,13 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
           fillColor: AppColors.surfaceWhite,
           border: const OutlineInputBorder(),
         ),
-        validator: label == 'Shop name'
-            ? (value) => value == null || value.trim().isEmpty
-                ? 'Enter a shop name'
-                : null
-            : null,
+        validator: phoneNumber
+            ? validateOptionalPhone
+            : label == 'Shop name'
+                ? (value) => value == null || value.trim().isEmpty
+                    ? 'Enter a shop name'
+                    : null
+                : null,
       ),
     );
   }
@@ -134,7 +139,7 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
                 children: [
                   _field('Shop name', _shopName),
                   _field('Address', _address, maxLines: 3),
-                  _field('Phone', _phone),
+                  _field('Phone', _phone, phoneNumber: true),
                   _field('GST number', _gstNo),
                   _field('Email', _email),
                   _field('Footer note', _footerNote, maxLines: 3),

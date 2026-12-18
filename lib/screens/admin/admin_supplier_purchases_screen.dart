@@ -1,7 +1,9 @@
+import 'package:flutter/services.dart' show TextInputFormatter;
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../db/supplier_purchase_repository.dart';
+import '../../services/phone_number.dart';
 import '../../design/st_tokens.dart';
 import '../../design/st_widgets.dart';
 import '../../sync/sync_reload_mixin.dart';
@@ -431,6 +433,7 @@ class _SupplierPurchaseFormSheetState
     final total = _parseMoney(_total.text);
     final paid = _paid.text.trim().isEmpty ? 0.0 : _parseMoney(_paid.text);
     final phone = _phone.text.trim();
+    final phoneError = validateOptionalPhone(phone);
     if (_firm.text.trim().isEmpty || _description.text.trim().isEmpty) {
       setState(() => _error = 'Firm name and bangle description are required.');
     } else if (quantity == null || quantity < 1) {
@@ -439,8 +442,8 @@ class _SupplierPurchaseFormSheetState
       setState(() => _error = 'Enter a valid purchase total.');
     } else if (paid == null || paid < 0 || paid > total) {
       setState(() => _error = 'Paid amount must be between ₹0 and the total.');
-    } else if (phone.isNotEmpty && !RegExp(r'^\d{7,15}$').hasMatch(phone)) {
-      setState(() => _error = 'Mobile number must contain 7 to 15 digits.');
+    } else if (phoneError != null) {
+      setState(() => _error = phoneError);
     } else {
       Navigator.pop(context, {
         'firm_name': _firm.text.trim(),
@@ -469,7 +472,8 @@ class _SupplierPurchaseFormSheetState
             _PurchaseTextField(
               controller: _phone,
               label: 'Mobile number',
-              keyboardType: TextInputType.phone,
+              keyboardType: TextInputType.number,
+              inputFormatters: phoneNumberFormatters,
             ),
             _PurchaseTextField(
               controller: _description,
@@ -714,12 +718,14 @@ class _PurchaseTextField extends StatelessWidget {
     required this.controller,
     required this.label,
     this.keyboardType,
+    this.inputFormatters,
     this.maxLines = 1,
   });
 
   final TextEditingController controller;
   final String label;
   final TextInputType? keyboardType;
+  final List<TextInputFormatter>? inputFormatters;
   final int maxLines;
 
   @override
@@ -728,6 +734,7 @@ class _PurchaseTextField extends StatelessWidget {
         child: TextField(
           controller: controller,
           keyboardType: keyboardType,
+          inputFormatters: inputFormatters,
           maxLines: maxLines,
           decoration: InputDecoration(labelText: label),
         ),

@@ -12,6 +12,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../db/db_helper.dart';
 import '../state/auth_session.dart';
 import '../services/billing_calculations.dart';
+import '../services/wholesaler_reminders.dart';
 
 enum SyncErrorType { offline, failed, retry }
 
@@ -126,6 +127,7 @@ class SyncService {
             result,
             () async => pullBillingTables(
                 Supabase.instance.client, await DbHelper.instance.db, result));
+        await refreshWholesalerReminders();
       }
       try {
         result.pending = await _pendingCount();
@@ -465,6 +467,8 @@ class SyncService {
           'address': row['address'],
           'expected_pay_date': _billingDate(row['expected_pay_date']),
           'opening_due': (row['opening_due'] as num?)?.toDouble() ?? 0,
+          if (row['collection_schedule'] case final String schedule)
+            'collection_schedule': jsonDecode(schedule),
           'created_at': _billingTimestamp(row['created_at']),
           'deleted_at': deleted ? _billingTimestamp(row['deleted_at']) : null,
         }, onConflict: 'id');
@@ -792,6 +796,8 @@ class SyncService {
           'amount': (row['amount'] as num?)?.toDouble() ?? 0,
           'mode': mode,
           'paid_on': _billingTimestamp(row['paid_on']),
+          if (row['collection_at'] != null)
+            'collection_at': _billingTimestamp(row['collection_at']),
           'note': row['note'],
           'created_at': _billingTimestamp(row['created_at']),
           'deleted_at': deleted ? _billingTimestamp(row['deleted_at']) : null,
@@ -1487,6 +1493,10 @@ class SyncService {
           'address': row['address'],
           'expected_pay_date': _billingDateMs(row['expected_pay_date']),
           'opening_due': (row['opening_due'] as num?)?.toDouble() ?? 0,
+          if (row.containsKey('collection_schedule'))
+            'collection_schedule': row['collection_schedule'] == null
+                ? null
+                : jsonEncode(row['collection_schedule']),
           'created_at': _ms(row['created_at']),
           'updated_at': _ms(row['updated_at']),
           'is_dirty': 0,
@@ -1502,7 +1512,9 @@ class SyncService {
               limit: 1);
           if (linked.isNotEmpty &&
               ['name', 'firm_name', 'gst_no', 'phone', 'address']
-                  .every((key) => linked.single[key] == values[key])) continue;
+                  .every((key) => linked.single[key] == values[key])) {
+            continue;
+          }
         }
         final int localId;
         if (existing.isEmpty) {
@@ -1962,6 +1974,8 @@ class SyncService {
           'amount': (row['amount'] as num?)?.toDouble() ?? 0,
           'mode': row['mode'] == 'online' ? 'online' : defaultPaymentMode,
           'paid_on': _ms(row['paid_on']),
+          if (row.containsKey('collection_at'))
+            'collection_at': _billingDateMs(row['collection_at']),
           'note': row['note'],
           'created_at': _ms(row['created_at']),
           'updated_at': _ms(row['updated_at']),

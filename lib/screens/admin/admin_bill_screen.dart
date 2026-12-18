@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../db/db_helper.dart';
+import '../../services/phone_number.dart';
 import '../../design/st_tokens.dart';
 import '../../design/st_widgets.dart';
 import '../../models/bangle.dart';
@@ -183,21 +184,28 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     final inventory = _boxInventories[bangle.id];
     final line = _newLine(bangle);
     if (inventory != null) {
-      final defaultWholeBundle = inventory.isBundle &&
+      final defaultWholeBundle = from == null &&
+          inventory.isBundle &&
+          !inventory.isWholeOnly &&
           _customerType == 'wholesaler' &&
-          inventory.sealedBoxes > 0;
+          inventory.sealedBoxes > 0 &&
+          !_lines.any((other) => other.bangle.id == bangle.id);
       if (defaultWholeBundle) {
         line.saleMode = 'box';
       }
-      final variant = inventory.variants
+      final candidates = inventory.variants
           .where((variant) =>
-              inventory.availableFor(variant) > 0 &&
+              inventory.availableFor(variant,
+                      reservedBoxes: _reservedBoxes(line)) > 0 &&
               !_lines.any((other) =>
                   other.bangle.id == bangle.id &&
                   other.saleMode == 'loose' &&
                   other.variantColor == variant.color &&
-                  other.variantSize == variant.size))
-          .firstOrNull;
+                  other.variantSize == variant.size));
+      final variant = candidates
+              .where((variant) => inventory.remainingFor(variant) > 0)
+              .firstOrNull ??
+          candidates.firstOrNull;
       if (defaultWholeBundle) {
         line.variantColor = inventory.variants.first.color;
         line.variantSize = inventory.variants.first.size;
@@ -1437,10 +1445,10 @@ class _NewCustomerDialogState extends State<_NewCustomerDialog> {
               if (isWholesaler) ...[
                 _textField(_firmName, 'Firm name'),
                 _textField(_gstNo, 'GST number'),
-                _textField(_phone, 'Phone'),
+                _textField(_phone, 'Phone', phoneNumber: true),
                 _textField(_address, 'Address'),
               ] else
-                _textField(_phone, 'Phone'),
+                _textField(_phone, 'Phone', phoneNumber: true),
             ],
           ),
         ),
@@ -1471,16 +1479,22 @@ class _NewCustomerDialogState extends State<_NewCustomerDialog> {
     TextEditingController controller,
     String label, {
     bool required = false,
+    bool phoneNumber = false,
   }) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 8),
         child: TextFormField(
           controller: controller,
+          keyboardType: phoneNumber ? TextInputType.number : null,
+          inputFormatters: phoneNumber ? phoneNumberFormatters : null,
           decoration: InputDecoration(labelText: label),
-          validator: required
-              ? (value) =>
-                  value == null || value.trim().isEmpty ? 'Enter $label' : null
-              : null,
+          validator: phoneNumber
+              ? validateOptionalPhone
+              : required
+                  ? (value) => value == null || value.trim().isEmpty
+                      ? 'Enter $label'
+                      : null
+                  : null,
         ),
       );
 }

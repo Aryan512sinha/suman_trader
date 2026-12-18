@@ -53,12 +53,13 @@ The base SQL, row-level security policies, and RPCs are in [supabase/schema.sql]
 11. [Allow staff box corrections](supabase/migrations/20261216_staff_box_corrections.sql)
 12. [Support 20-box bundle inventory and sales](supabase/migrations/20261217132000_bundle_inventory.sql)
 13. [Supplier purchases and payment ledger](supabase/migrations/20261217160000_supplier_purchase_ledger.sql)
+14. [Wholesaler collection schedules and linked payments](supabase/migrations/20261218120000_wholesaler_collections.sql)
 
 Supabase Auth maps usernames to `username@sumantraders.app`. The corresponding `public.profiles` row uses the Auth user's UUID as its `id` and has the `admin` or `staff` role. Once an admin can sign in, use **Settings → Staff accounts** to create staff through the deployed `manage-staff` Edge Function.
 
 ## Local data and sync
 
-- SQLite stores data in `bangles.db`. The app upgrades the schema to version **25** automatically on launch. The upgrade adds bundle inventory and supplier-purchase/payment ledger tables.
+- SQLite stores data in `bangles.db`. The app upgrades the schema to version **26** automatically on launch. Version 26 adds wholesaler reminder preferences and collection tracking.
 - Stock, billing, and supplier-purchase edits are marked dirty locally. Stock sales use local outbox tables. The sync button starts cloud sync, and pull-to-refresh shows local data first while sync runs in the background. Admin billing sync pushes and pulls related records in dependency order and preserves pending local edits.
 - Bangles and billing pull incrementally. Box inventory uses a paginated full pull and skips writes for matching local rows. Stock photos download on demand and are cached on the device.
 

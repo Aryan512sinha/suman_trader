@@ -43,6 +43,8 @@ class _BangleCardState extends State<BangleCard> {
     final bangle = widget.bangle;
     final inventory =
         widget.boxInventory?.configured == true ? widget.boxInventory : null;
+    final wholeBoxes = inventory?.isWholeOnly == true;
+    final bundle = inventory?.isBundle == true && !wholeBoxes;
     final tag = widget.heroTag ?? context;
     Future<void> zoom() async {
       String? path;
@@ -63,43 +65,55 @@ class _BangleCardState extends State<BangleCard> {
 
     final boxDetails = inventory == null
         ? null
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '${inventory.isBundle ? 'Sealed bundles' : 'Sealed boxes'}: '
-                '${inventory.sealedBoxes} · '
-                '${inventory.isBundle ? 'Open bundles' : 'Open boxes'}: '
-                '${inventory.totalOpenBoxes}',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              if (inventory.variants.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(inventory.isBundle
-                    ? 'Boxes in each sealed bundle'
-                    : 'Contents of each sealed box'),
-                for (final variant in inventory.variants)
+        : wholeBoxes
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Whole boxes by colour and size'),
+                  for (final variant in inventory.variants)
+                    Text('${variant.color} · ${variant.size}: '
+                        '${inventory.availableFor(variant)} boxes'),
+                ],
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    inventory.isBundle
-                        ? '${variant.boxesPerBundle} × ${variant.color} ${variant.size} boxes'
-                        : '${variant.setsPerBox} × ${variant.color} ${variant.size}',
-                    style: const TextStyle(color: STTokens.inkSoft),
+                    '${inventory.isBundle ? 'Sealed bundles' : 'Sealed boxes'}: '
+                    '${inventory.sealedBoxes} · '
+                    '${inventory.isBundle ? 'Open bundles' : 'Open boxes'}: '
+                    '${inventory.totalOpenBoxes}',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
-              ],
-              for (var i = 0; i < inventory.openBoxes.length; i++) ...[
-                const SizedBox(height: 6),
-                Text(
-                    '${inventory.isBundle ? 'Open bundle' : 'Open box'} ${i + 1}'),
-                for (final variant in inventory.openBoxes[i].contents)
-                  Text(
-                    '${variant.remainingSets ?? 0} × ${variant.color} ${variant.size} '
-                    '${inventory.isBundle ? 'boxes left' : 'left'}',
-                    style: const TextStyle(color: STTokens.inkSoft),
-                  ),
-              ],
-            ],
-          );
+                  if (inventory.variants.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(inventory.isBundle
+                        ? 'Boxes in each sealed bundle'
+                        : 'Contents of each sealed box'),
+                    for (final variant in inventory.variants)
+                      Text(
+                        inventory.isBundle
+                            ? '${variant.boxesPerBundle} × ${variant.color} ${variant.size} boxes'
+                            : '${variant.setsPerBox} × ${variant.color} ${variant.size}',
+                        style: const TextStyle(color: STTokens.inkSoft),
+                      ),
+                  ],
+                  for (var i = 0; i < inventory.openBoxes.length; i++) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                        '${inventory.isBundle ? 'Open bundle' : 'Open box'} ${i + 1}'),
+                    for (final variant in inventory.openBoxes[i].contents)
+                      Text(
+                        '${variant.remainingSets ?? 0} × ${variant.color} ${variant.size} '
+                        '${inventory.isBundle ? 'boxes left' : 'left'}',
+                        style: const TextStyle(color: STTokens.inkSoft),
+                      ),
+                  ],
+                ],
+              );
     void toggleDetails() => setState(() => _expanded = !_expanded);
+    final bundleSizes =
+        inventory?.variants.map((variant) => variant.size).toSet();
 
     return STStockCard(
       photo: BangleImage(
@@ -113,19 +127,39 @@ class _BangleCardState extends State<BangleCard> {
         onLongPress: zoom,
       ),
       title: bangle.color,
-      subtitle: inventory?.isBundle == true
-          ? '${bangle.type} · Bundle of 20'
-          : '${bangle.type} · ${bangle.size}',
+      description: bangle.description.trim().isEmpty
+          ? bangle.type
+          : bangle.description.trim(),
+      subtitle: bundle
+          ? '${bundleSizes!.length == 1 ? bundleSizes.single : 'Mixed sizes'} · ${bangle.type} · Bundle of 20'
+          : wholeBoxes
+              ? '${bundleSizes!.length == 1 ? bundleSizes.single : 'Mixed sizes'} · ${bangle.type} · Whole boxes'
+              : '${bangle.size} · ${bangle.type}',
       matchLabel: widget.matchScore == null
           ? null
           : 'Match ${widget.matchScore!.toStringAsFixed(2)}',
       sets: bangle.sets,
       boxes: bangle.boxes,
-      setsLabel: inventory?.isBundle == true ? 'inner box' : 'set',
-      setsPluralLabel: inventory?.isBundle == true ? 'inner boxes' : 'sets',
-      boxesLabel: inventory?.isBundle == true ? 'sealed bundle' : 'box',
-      boxesPluralLabel:
-          inventory?.isBundle == true ? 'sealed bundles' : 'boxes',
+      setsLabel: wholeBoxes
+          ? 'loose box'
+          : bundle
+              ? 'inner box'
+              : 'set',
+      setsPluralLabel: wholeBoxes
+          ? 'loose boxes'
+          : bundle
+              ? 'inner boxes'
+              : 'sets',
+      boxesLabel: bundle
+          ? 'sealed bundle'
+          : wholeBoxes
+              ? 'sealed box'
+              : 'box',
+      boxesPluralLabel: bundle
+          ? 'sealed bundles'
+          : wholeBoxes
+              ? 'sealed boxes'
+              : 'boxes',
       dotColor: swatchFor(bangle.color),
       onTap: widget.onTap ?? (inventory == null ? null : toggleDetails),
       onSell: widget.onSell,
