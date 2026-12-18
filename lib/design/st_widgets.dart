@@ -1191,6 +1191,7 @@ class STFormField extends StatelessWidget {
     required this.controller,
     required this.hint,
     this.onChanged,
+    this.onTap,
     this.readOnly = false,
     this.phoneNumber = false,
   });
@@ -1198,6 +1199,7 @@ class STFormField extends StatelessWidget {
   final TextEditingController controller;
   final String hint;
   final ValueChanged<String>? onChanged;
+  final VoidCallback? onTap;
   final bool readOnly;
   final bool phoneNumber;
 
@@ -1211,6 +1213,7 @@ class STFormField extends StatelessWidget {
         keyboardType: phoneNumber ? TextInputType.number : null,
         inputFormatters: phoneNumber ? phoneNumberFormatters : null,
         onChanged: onChanged,
+        onTap: onTap,
         decoration: InputDecoration(
           hintText: hint,
           hintStyle: const TextStyle(color: STTokens.inkSoft),

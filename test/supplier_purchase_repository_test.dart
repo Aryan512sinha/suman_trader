@@ -57,6 +57,35 @@ void main() {
     expect(payment['mode'], 'online');
   });
 
+  test('reusing and editing a supplier keeps both purchases under one key',
+      () async {
+    await repository.addPurchase(
+      firmName: 'Sandeep Bangles Store',
+      bangleDescription: 'First purchase',
+      quantity: 10,
+      totalAmount: 400000,
+      initiallyPaid: 0,
+      paymentMode: 'cash',
+    );
+    final key = SupplierPurchaseRepository.supplierKey(
+        (await repository.getPurchases()).single);
+    await repository.addPurchase(
+      existingSupplierKey: key,
+      firmName: 'Sandeep Bangles Store',
+      location: 'Jaipur',
+      phone: '9876543210',
+      bangleDescription: 'Second purchase',
+      quantity: 5,
+      totalAmount: 50000,
+      initiallyPaid: 10000,
+      paymentMode: 'online',
+    );
+    final rows = await repository.getPurchases();
+    expect(rows.map(SupplierPurchaseRepository.supplierKey).toSet(), {key});
+    expect(rows.map((row) => row['location']), everyElement('Jaipur'));
+    expect(rows.map((row) => row['due_amount']), [40000, 400000]);
+  });
+
   test('installments reduce due and cannot overpay', () async {
     final id = await repository.addPurchase(
       firmName: 'Supplier',
@@ -168,6 +197,11 @@ void main() {
     await enter('Bangle description / code *', 'Purple stone code P2');
     await enter('Quantity *', '12');
     await enter('Purchase total (₹) *', '5000');
+    final paid = find.widgetWithText(TextField, 'Paid now (₹)');
+    await tester.ensureVisible(paid);
+    await tester.tap(paid);
+    await tester.pump();
+    expect(tester.widget<TextField>(paid).controller!.text, isEmpty);
     expect(
         tester
             .widget<TextField>(find.widgetWithText(TextField, 'Firm name *'))
@@ -204,6 +238,9 @@ void main() {
 
     expect(find.text('Add bangle purchase'), findsNothing);
     expect(find.text('Supplier Firm'), findsOneWidget);
+    expect(find.textContaining('Total due'), findsOneWidget);
+    await tester.tap(find.text('Supplier Firm'));
+    await tester.pumpAndSettle();
     expect(
         find.textContaining('Purple stone code P2 · Qty 12'), findsOneWidget);
     expect(tester.takeException(), isNull);

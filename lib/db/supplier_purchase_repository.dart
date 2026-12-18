@@ -1,8 +1,22 @@
+import 'dart:convert';
+
 import 'db_helper.dart';
 import '../services/phone_number.dart';
 
 class SupplierPurchaseRepository {
   const SupplierPurchaseRepository();
+
+  static String supplierKey(Map<String, Object?> row) {
+    if (row['supplier_key'] case final String key) return key;
+    final contact = [
+      for (final column in ['firm_name', 'location', 'phone'])
+        (row[column] as String? ?? '').trim().toLowerCase(),
+    ];
+    if (contact[1].isEmpty && contact[2].isEmpty) {
+      return 'legacy:${row['remote_id'] ?? row['id']}';
+    }
+    return jsonEncode(contact);
+  }
 
   Future<List<Map<String, Object?>>> getPurchases() async {
     final db = await DbHelper.instance.db;
@@ -31,6 +45,7 @@ class SupplierPurchaseRepository {
     required double initiallyPaid,
     required String paymentMode,
     int? deliveredAt,
+    String? existingSupplierKey,
   }) async {
     _validatePurchase(
       firmName: firmName,
@@ -45,10 +60,40 @@ class SupplierPurchaseRepository {
     final db = await DbHelper.instance.db;
     final now = DateTime.now().millisecondsSinceEpoch;
     return db.transaction((txn) async {
-      final purchaseId = await txn.insert('supplier_purchases', {
+      final contacts = <String, Object?>{
         'firm_name': firmName.trim(),
         'location': _optionalText(location),
         'phone': _optionalText(phone),
+      };
+      final key = existingSupplierKey ??
+          (await txn.rawQuery('SELECT lower(hex(randomblob(16))) AS id'))
+              .single['id'] as String;
+      if (existingSupplierKey != null) {
+        final rows = await txn.query('supplier_purchases',
+            where:
+                'deleted_at IS NULL AND (supplier_key IS NULL OR supplier_key = ?)',
+            whereArgs: [key]);
+        for (final row in rows.where((row) => supplierKey(row) == key)) {
+          if (row['supplier_key'] == key &&
+              contacts.entries
+                  .every((entry) => row[entry.key] == entry.value)) {
+            continue;
+          }
+          await txn.update(
+              'supplier_purchases',
+              {
+                ...contacts,
+                'supplier_key': key,
+                'updated_at': now,
+                'is_dirty': 1,
+              },
+              where: 'id = ?',
+              whereArgs: [row['id']]);
+        }
+      }
+      final purchaseId = await txn.insert('supplier_purchases', {
+        ...contacts,
+        'supplier_key': key,
         'bangle_description': bangleDescription.trim(),
         'quantity': quantity,
         'total_amount': totalAmount,

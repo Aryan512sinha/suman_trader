@@ -4,13 +4,14 @@ A Flutter app for managing wholesale and retail bangle stock, billing, and payme
 
 ## What the app does
 
-- **Sign-in.** The app opens directly to the Admin and Staff login screen. Both roles sign in with a username and password. Supabase verifies the account role and checks whether staff accounts are disabled. Admin Settings can add staff accounts, reset staff passwords, and enable or disable access.
-- **Stock.** Admin and staff can browse stock by type with **All** selected by default. Staff can also search, filter by colour and size, switch between list and grid views, add or edit stock, and undo a swipe sale or deletion. Stock is tracked in sets and boxes.
+- **Sign-in and staff accounts.** Admin and Staff sign in with a username and password. The button shows connection progress, and a successful sign-in transitions to the dashboard. Admin Settings supports creating, editing, disabling, and deleting staff accounts through the `manage-staff` Edge Function.
+- **Inventory.** Both roles can browse stock by type, with **All** selected by default. The compact cards highlight the description, colour, size, and quantities. Inventory IDs remain searchable. Staff can add and edit stock, swipe to delete, and undo deletion. Sales are admin-only.
 - **Photo matching.** Both roles can take a photo or pick one from the gallery. The bundled TensorFlow Lite model ranks the closest matches and displays their scores. Stock cards use thumbnails and support full-screen zoom. **Sell** on an admin stock card opens a new bill.
-- **Box inventory.** A standard box recipe specifies how many sets of each colour and size it contains. Staff can also add a 20-box bundle with one colour and a size mix; each bundle repeats that mix. Admins can sell a whole bundle or single boxes from an opened bundle, with remaining sizes visible in inventory.
-- **Billing.** Admins can create wholesaler and retailer bills with multiple items and choose matching stock variants. Wholesale billing includes discount, paid, and due amounts. Saving a bill records it and deducts stock in a single SQLite transaction. The PDF preview opens after the local save and supports printing and sharing.
-- **Wholesalers, Purchases, and Income.** Admins can record customer opening dues and payments, and separately track bangle purchases from suppliers, including firm contact details, manually entered descriptions and quantities, delivery dates, totals, and installment payments. Income shows cash and online customer receipts by day, month, or year using Kolkata calendar dates.
-- **Navigation.** Admin tabs load on first visit and preserve their state while switching. Android uses short page and tab transitions and respects the system's reduced-motion setting.
+- **Boxes and bundles.** Stock tracks boxes of sets, individual whole boxes, and 20-box bundles. Staff can correct stock and use dropdowns to add or edit configured colour and size variants. Renaming preserves quantities and is restricted when an active bill or pending sale relies on the variant. Admins can sell a whole bundle or add separate bill lines for individual boxes in different colours or sizes.
+- **Billing.** Admins can create wholesale and retail bills. Wholesale billing supports discounts, partial payments, expected payment dates, and bill-only transportation and packing charges. Retail bills are paid in full. Saving a bill and deducting stock use one SQLite transaction. The PDF preview supports print and share.
+- **Wholesalers and Income.** Admins can track opening dues, expected payment dates, payments, and overdue balances. Android due-date reminders and weekly, monthly, or yearly collection schedules are available under **Wholesalers**. Recording a collection uses the normal payment flow. Income shows cash and online customer receipts by day, month, or year using Kolkata dates.
+- **Supplier purchases.** Under **Admin → Purchases**, choose a saved supplier to reuse their firm name, location, and mobile number, or add a new supplier. Contact fields can be edited when saving a new purchase. Each supplier card shows total outstanding due and expands to show separate purchases, delivery details, and payments. Payments are applied to the selected purchase.
+- **Contact fields and motion.** Phone numbers are optional and must contain exactly 10 digits when supplied. Admin's five tabs support swiping and a sliding navigation indicator. Sign-in, stock saves, deletion and undo, and supplier card expansion provide visual feedback and respect reduced-motion settings.
 
 ## Getting started
 
@@ -52,14 +53,20 @@ The base SQL, row-level security policies, and RPCs are in [supabase/schema.sql]
 10. [Staff profile permissions](supabase/migrations/20261213165007_manage_staff_profiles.sql)
 11. [Allow staff box corrections](supabase/migrations/20261216_staff_box_corrections.sql)
 12. [Support 20-box bundle inventory and sales](supabase/migrations/20261217132000_bundle_inventory.sql)
-13. [Supplier purchases and payment ledger](supabase/migrations/20261217160000_supplier_purchase_ledger.sql)
-14. [Wholesaler collection schedules and linked payments](supabase/migrations/20261218120000_wholesaler_collections.sql)
+13. [Bill transportation and packing charges](supabase/migrations/20261217150000_bill_charges.sql)
+14. [Supplier purchases and payment ledger](supabase/migrations/20261217160000_supplier_purchase_ledger.sql)
+15. [Fix stock corrections for bundles and loose stock](supabase/migrations/20261217235000_fix_stock_corrections.sql)
+16. [Wholesaler collection schedules and linked payments](supabase/migrations/20261218120000_wholesaler_collections.sql)
+17. [Add and rename stock variants](supabase/migrations/20261218130000_whole_box_variants.sql)
+18. [Link purchases from the same supplier](supabase/migrations/20261218140000_supplier_purchase_link.sql)
+
+Apply the supplier-link migration before syncing purchases from a build that uses SQLite v27. It adds the cloud field that preserves supplier grouping between devices.
 
 Supabase Auth maps usernames to `username@sumantraders.app`. The corresponding `public.profiles` row uses the Auth user's UUID as its `id` and has the `admin` or `staff` role. Once an admin can sign in, use **Settings → Staff accounts** to create staff through the deployed `manage-staff` Edge Function.
 
 ## Local data and sync
 
-- SQLite stores data in `bangles.db`. The app upgrades the schema to version **26** automatically on launch. Version 26 adds wholesaler reminder preferences and collection tracking.
+- SQLite stores data in `bangles.db`. The app upgrades the schema to version **27** automatically on launch. Version 27 adds supplier links to purchase records.
 - Stock, billing, and supplier-purchase edits are marked dirty locally. Stock sales use local outbox tables. The sync button starts cloud sync, and pull-to-refresh shows local data first while sync runs in the background. Admin billing sync pushes and pulls related records in dependency order and preserves pending local edits.
 - Bangles and billing pull incrementally. Box inventory uses a paginated full pull and skips writes for matching local rows. Stock photos download on demand and are cached on the device.
 
@@ -79,8 +86,8 @@ Supabase Auth maps usernames to `username@sumantraders.app`. The corresponding `
 ```bash
 flutter analyze
 flutter test
-flutter build apk --debug
-adb -s <device_id> install -r build/app/outputs/flutter-apk/app-debug.apk
+flutter build apk --release --split-per-abi
+adb -s <device_id> install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 ```
 
 Use `flutter run --profile -d <device_id>` on a physical Android device to measure performance. Startup, sign-in, tab, frame, and sync timings appear in the Flutter logs. Add the same Supabase Dart defines when the build needs cloud access.

@@ -198,9 +198,10 @@ class SyncService {
   // ---------------------------------------------------------------------------
   // PUSH
   // ---------------------------------------------------------------------------
-  Future<void> _pushImpl(SyncResult r) async {
-    final client = Supabase.instance.client;
-    final db = await DbHelper.instance.db;
+  Future<void> _pushImpl(SyncResult r) async =>
+      pushStock(Supabase.instance.client, await DbHelper.instance.db, r);
+
+  Future<void> pushStock(SupabaseClient client, Database db, SyncResult r) async {
     final userId = client.auth.currentUser?.id;
 
     final rows = await db.query('bangles', where: 'is_dirty = 1');
@@ -236,7 +237,8 @@ class SyncService {
       };
 
       final payload = <Map<String, dynamic>>[];
-      final sentRows = <Map<String, dynamic>>[];
+      final newRows = <Map<String, dynamic>>[];
+      final updates = <(Map<String, dynamic>, Map<String, dynamic>)>[];
       final photoFailed = <int>{};
 
       for (final row in chunk) {
@@ -318,26 +320,39 @@ class SyncService {
           map['added_by'] = _isUuid(localAdder) ? localAdder : userId;
         }
 
-        payload.add(map);
-        sentRows.add(row);
+        if (exists) {
+          map.remove('id');
+          updates.add((row, map));
+        } else {
+          payload.add(map);
+          newRows.add(row);
+        }
       }
 
       if (payload.isNotEmpty) {
-        try {
-          await client.from('bangles').upsert(payload, onConflict: 'id');
-          r.sent += payload.length;
-        } catch (e) {
-          debugPrint('[sync] upsert payload: $payload');
-          rethrow;
-        }
+        // A mixed upsert uses one column list for the entire batch.
+        await client.from('bangles').insert(payload);
+        r.sent += payload.length;
       }
 
-      for (final row in sentRows) {
+      Future<void> markUploaded(Map<String, dynamic> row) async {
         if (photoFailed.contains(row['id'] as int)) {
           r.warnings.add('A photo could not be uploaded yet.');
-          continue; // stays dirty, retried on the next sync
+          return; // stays dirty, retried on the next sync
         }
         await _markClean(db, row);
+      }
+      for (final row in newRows) {
+        await markUploaded(row);
+      }
+      for (final (row, changes) in updates) {
+        try {
+          await client.from('bangles').update(changes).eq('id', row['remote_id']);
+          r.sent++;
+          await markUploaded(row);
+        } catch (error) {
+          _billingRowFailure(r, 'bangles', row['id'], 'push', error);
+        }
       }
     }
     await pushBoxInventory(client, db);
@@ -491,6 +506,7 @@ class SyncService {
         final id = await _ensureBillingRemoteId(db, 'supplier_purchases', row);
         await client.from('supplier_purchases').upsert({
           'id': id,
+          if (row['supplier_key'] != null) 'supplier_key': row['supplier_key'],
           'firm_name': row['firm_name'],
           'location': row['location'],
           'phone': row['phone'],
@@ -1582,6 +1598,7 @@ class SyncService {
           'location': row['location'],
           'phone': row['phone'],
           'bangle_description': row['bangle_description'] as String? ?? '',
+          if (row.containsKey('supplier_key')) 'supplier_key': row['supplier_key'],
           'quantity': (row['quantity'] as num?)?.toInt() ?? 0,
           'total_amount': (row['total_amount'] as num?)?.toDouble() ?? 0,
           'delivered_at': _billingDateMs(row['delivered_at']),

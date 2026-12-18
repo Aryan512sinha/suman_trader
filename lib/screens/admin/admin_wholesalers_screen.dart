@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../db/db_helper.dart';
+import '../../utils/amount_entry.dart';
 import '../../design/st_tokens.dart';
 import '../../design/st_widgets.dart';
 import '../../services/billing_calculations.dart';
@@ -1027,13 +1028,13 @@ class _WholesalerEditSheetState extends State<_WholesalerEditSheet> {
             const SizedBox(height: STTokens.space12),
             TextField(
               controller: _openingDueController,
+              onTap: _isEdit ? null : () => clearZeroAmount(_openingDueController),
               readOnly: _isEdit,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(
                 labelText: 'Due amount (₹)',
                 fillColor: _isEdit ? STTokens.tint : null,
-                hintText: '0',
                 prefixText: '₹ ',
                 errorText: _dueError,
               ),
@@ -1158,6 +1159,7 @@ class _CollectionSettingsSheetState extends State<_CollectionSettingsSheet> {
           children: [
             TextField(
               controller: _amount,
+              onTap: () => clearZeroAmount(_amount),
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(
@@ -1331,6 +1333,7 @@ class _RecordPaymentSheetState extends State<_RecordPaymentSheet> {
             ],
             STFormField(
               controller: _amountController,
+              onTap: () => clearZeroAmount(_amountController),
               hint: 'Amount',
               onChanged: (_) => setState(() => _error = null),
             ),

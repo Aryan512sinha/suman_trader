@@ -19,6 +19,9 @@ void main() {
   late HttpServer server;
   bool failUpsert = false;
   bool returnEmptyParents = false;
+  Set<String>? remoteStockIds;
+  List<dynamic>? stockInserts;
+  Map<String, dynamic>? stockUpdate;
   Map<String, dynamic>? latestBoxPayload;
   Map<String, dynamic>? latestPurchasePayload;
   Map<String, dynamic>? latestPurchasePaymentPayload;
@@ -120,6 +123,9 @@ void main() {
   }
 
   setUp(() async {
+    remoteStockIds = null;
+    stockInserts = null;
+    stockUpdate = null;
     failUpsert = false;
     returnEmptyParents = false;
     latestBoxPayload = null;
@@ -152,7 +158,20 @@ void main() {
                         })
                     .toList()
                 : []);
-        req.response.add(utf8.encode(jsonEncode(found)));
+        req.response.add(utf8.encode(jsonEncode(remoteStockIds == null
+            ? found
+            : found
+                .where((row) => remoteStockIds!.contains(row['id']))
+                .toList())));
+        await req.response.close();
+      } else if (path.endsWith('/bangles') && req.method == 'POST') {
+        stockInserts = jsonDecode(await utf8.decoder.bind(req).join()) as List;
+        req.response.statusCode = HttpStatus.created;
+        await req.response.close();
+      } else if (path.endsWith('/bangles') && req.method == 'PATCH') {
+        stockUpdate = jsonDecode(await utf8.decoder.bind(req).join())
+            as Map<String, dynamic>;
+        req.response.statusCode = HttpStatus.noContent;
         await req.response.close();
       } else if (path.contains('box_inventory') && req.method == 'GET') {
         req.response.add(utf8.encode(jsonEncode([])));
@@ -215,6 +234,37 @@ void main() {
   });
 
   // Test 1: Box row whose parent is not in the cloud but exists locally:
+  test('new stock inserts do not send counts with existing stock updates',
+      () async {
+    remoteStockIds = {'old-stock'};
+    await db.execute(
+        'CREATE TABLE outbox(remote_id TEXT, delta_sets INTEGER, delta_boxes INTEGER)');
+    await db.insert('bangles', {
+      'remote_id': 'old-stock',
+      'description': 'Edited description',
+      'sets': 0,
+      'boxes': 0,
+      'quantity': 0,
+    });
+    await db.insert('bangles', {
+      'remote_id': 'new-stock',
+      'sets': 12,
+      'boxes': 2,
+      'quantity': 14,
+    });
+    final result = SyncResult();
+    await SyncService.instance.pushStock(client, db, result);
+    final inserted = stockInserts!.single as Map;
+    expect(inserted['id'], 'new-stock');
+    expect(inserted['quantity'], 14);
+    expect(stockUpdate?['description'], 'Edited description');
+    expect(
+        stockUpdate!.keys.toSet().intersection({'sets', 'boxes', 'quantity'}),
+        isEmpty);
+    expect(result.errors, isEmpty);
+    expect(result.sent, 2);
+  });
+
   // parent is marked dirty, box row is NOT marked clean, no upsert attempted.
   test('box row: parent not in cloud marks parent dirty, box stays dirty',
       () async {

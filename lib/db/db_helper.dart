@@ -31,7 +31,7 @@ class DbHelper {
   Future<Database> _openDatabase() async {
     return openDatabase(
       join(await getDatabasesPath(), dbName),
-      version: 26,
+      version: 27,
       onOpen: (d) async {
         await d.execute(
           'CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, remote_id TEXT, delta INTEGER, delta_sets INTEGER NOT NULL DEFAULT 0, delta_boxes INTEGER NOT NULL DEFAULT 0, created_at INTEGER, attempts INTEGER DEFAULT 0)',
@@ -249,6 +249,9 @@ class DbHelper {
         }
         if (oldVersion < 25) await _createSupplierPurchaseTables(d);
         if (oldVersion < 26) await _createCollectionTables(d);
+        if (oldVersion < 27) {
+          await _addColumnIfMissing(d, 'supplier_purchases', 'supplier_key', 'TEXT');
+        }
       },
     );
   }
@@ -407,6 +410,7 @@ class DbHelper {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         remote_id TEXT UNIQUE,
         firm_name TEXT NOT NULL,
+        supplier_key TEXT,
         location TEXT,
         phone TEXT,
         bangle_description TEXT NOT NULL,

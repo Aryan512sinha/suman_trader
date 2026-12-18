@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../db/supplier_purchase_repository.dart';
+import '../../utils/amount_entry.dart';
 import '../../services/phone_number.dart';
 import '../../design/st_tokens.dart';
 import '../../design/st_widgets.dart';
@@ -85,12 +86,17 @@ class _AdminSupplierPurchasesScreenState
       formatIndianMoney((value as num?)?.toDouble() ?? 0);
 
   Future<void> _addPurchase() async {
+    final suppliers = <String, Map<String, Object?>>{};
+    for (final purchase in _purchases) {
+      suppliers.putIfAbsent(
+          SupplierPurchaseRepository.supplierKey(purchase), () => purchase);
+    }
     final data = await showModalBottomSheet<Map<String, Object?>>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       sheetAnimationStyle: STTokens.sheetMotion(context),
-      builder: (_) => const _SupplierPurchaseFormSheet(),
+      builder: (_) => _SupplierPurchaseFormSheet(suppliers: suppliers),
     );
     if (data == null || !mounted) return;
     try {
@@ -104,6 +110,7 @@ class _AdminSupplierPurchasesScreenState
         initiallyPaid: data['initially_paid'] as double,
         paymentMode: data['payment_mode'] as String,
         deliveredAt: data['delivered_at'] as int?,
+        existingSupplierKey: data['supplier_key'] as String?,
       );
       if (mounted) await syncAndReload(_load, waitForCurrent: true);
     } catch (error) {
@@ -245,7 +252,7 @@ class _AdminSupplierPurchasesScreenState
                       subtitle: 'Add your first bangle purchase to track it.',
                     )
                   else
-                    ..._filtered.map(_purchaseCard),
+                    ..._supplierCards(),
                 ]),
               ),
             ),
@@ -253,6 +260,74 @@ class _AdminSupplierPurchasesScreenState
         ),
       ),
     );
+  }
+
+  Iterable<Widget> _supplierCards() sync* {
+    final matching =
+        _filtered.map(SupplierPurchaseRepository.supplierKey).toSet();
+    final groups = <String, List<Map<String, Object?>>>{};
+    for (final purchase in _purchases) {
+      final key = SupplierPurchaseRepository.supplierKey(purchase);
+      if (matching.contains(key)) (groups[key] ??= []).add(purchase);
+    }
+    for (final entry in groups.entries) {
+      final purchases = entry.value;
+      final due = purchases.fold<num>(
+          0, (total, row) => total + (row['due_amount'] as num));
+      yield STCard(
+        key: ValueKey(entry.key),
+        padding: const EdgeInsets.all(STTokens.space8),
+        child: Column(children: [
+          ExpansionTile(
+            expansionAnimationStyle: MediaQuery.disableAnimationsOf(context)
+                ? AnimationStyle.noAnimation
+                : const AnimationStyle(
+                    duration: Duration(milliseconds: 200),
+                    curve: Curves.easeInOut),
+            title: Text(
+              purchases.first['firm_name'] as String,
+              style: const TextStyle(
+                  color: STTokens.primary,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700),
+            ),
+            subtitle: Text(
+                '${purchases.length} purchase${purchases.length == 1 ? '' : 's'}',
+                style: const TextStyle(color: STTokens.inkSoft, fontSize: 13)),
+            children: purchases.map(_purchaseCard).toList(),
+          ),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(
+              horizontal: STTokens.space12,
+              vertical: STTokens.space8,
+            ),
+            decoration: BoxDecoration(
+              color: due > 0 ? STTokens.dangerTint : STTokens.successTint,
+              borderRadius: BorderRadius.circular(STTokens.radiusMd),
+            ),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: STTokens.space8,
+              runSpacing: STTokens.space4,
+              children: [
+                const Text('Total due',
+                    style: TextStyle(fontWeight: FontWeight.w600)),
+                Text(_money(due),
+                    style: TextStyle(
+                      color: due > 0 ? STTokens.danger : STTokens.success,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: STTokens.numberFeatures,
+                    )),
+              ],
+            ),
+          ),
+        ]),
+      );
+      yield const SizedBox(height: STTokens.space12);
+    }
   }
 
   Widget _purchaseCard(Map<String, Object?> purchase) {
@@ -270,7 +345,7 @@ class _AdminSupplierPurchasesScreenState
               children: [
                 Expanded(
                   child: Text(
-                    purchase['firm_name'] as String,
+                    _date(purchase['created_at'] as int?),
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: STTokens.mediumWeight,
@@ -379,7 +454,9 @@ class _AdminSupplierPurchasesScreenState
 enum _PurchaseAction { delivery, history }
 
 class _SupplierPurchaseFormSheet extends StatefulWidget {
-  const _SupplierPurchaseFormSheet();
+  const _SupplierPurchaseFormSheet({required this.suppliers});
+
+  final Map<String, Map<String, Object?>> suppliers;
 
   @override
   State<_SupplierPurchaseFormSheet> createState() =>
@@ -398,6 +475,7 @@ class _SupplierPurchaseFormSheetState
   int? _deliveredAt;
   String _mode = 'cash';
   String? _error;
+  String? _selectedSupplier;
 
   @override
   void dispose() {
@@ -446,6 +524,7 @@ class _SupplierPurchaseFormSheetState
       setState(() => _error = phoneError);
     } else {
       Navigator.pop(context, {
+        'supplier_key': _selectedSupplier,
         'firm_name': _firm.text.trim(),
         'location': _location.text.trim(),
         'phone': phone,
@@ -467,6 +546,44 @@ class _SupplierPurchaseFormSheetState
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (_error != null) _FormError(_error!),
+            if (widget.suppliers.isNotEmpty) ...[
+              const Text('Choose supplier',
+                  style: TextStyle(
+                      color: STTokens.inkSoft, fontWeight: FontWeight.w600)),
+              const SizedBox(height: STTokens.space8),
+              DropdownButtonFormField<String>(
+                initialValue: '',
+                isExpanded: true,
+                decoration: const InputDecoration(),
+                items: [
+                  const DropdownMenuItem(
+                      value: '', child: Text('Add new supplier')),
+                  for (final supplier in widget.suppliers.entries)
+                    DropdownMenuItem(
+                        value: supplier.key,
+                        child: Text(
+                          [
+                            supplier.value['firm_name'],
+                            supplier.value['location'],
+                            supplier.value['phone']
+                          ]
+                              .whereType<String>()
+                              .where((value) => value.isNotEmpty)
+                              .join(' · '),
+                          overflow: TextOverflow.ellipsis,
+                        )),
+                ],
+                onChanged: (key) {
+                  final saved = widget.suppliers[key];
+                  _selectedSupplier = saved == null ? null : key;
+                  _firm.text = saved?['firm_name'] as String? ?? '';
+                  _location.text = saved?['location'] as String? ?? '';
+                  _phone.text = saved?['phone'] as String? ?? '';
+                  setState(() => _error = null);
+                },
+              ),
+              const SizedBox(height: STTokens.space12),
+            ],
             _PurchaseTextField(controller: _firm, label: 'Firm name *'),
             _PurchaseTextField(controller: _location, label: 'Location'),
             _PurchaseTextField(
@@ -734,6 +851,9 @@ class _PurchaseTextField extends StatelessWidget {
         child: TextField(
           controller: controller,
           keyboardType: keyboardType,
+          onTap: keyboardType?.decimal == true
+              ? () => clearZeroAmount(controller)
+              : null,
           inputFormatters: inputFormatters,
           maxLines: maxLines,
           decoration: InputDecoration(labelText: label),

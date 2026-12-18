@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../db/db_helper.dart';
+import '../../utils/amount_entry.dart';
 import '../../services/phone_number.dart';
 import '../../design/st_tokens.dart';
 import '../../design/st_widgets.dart';
@@ -432,7 +433,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     for (final line in _lines) {
       final sets = int.tryParse(line.sets.text.trim());
       final boxes = int.tryParse(line.boxes.text.trim());
-      final unitPrice = double.tryParse(line.unitPrice.text.trim());
+      final unitPrice = parseAmountOrZero(line.unitPrice.text);
       if (line.boxInventory case final inventory?) {
         if (!inventory.configured) {
           _showValidation(line, 'Staff must enter this box’s contents first.');
@@ -513,10 +514,10 @@ class _AdminBillScreenState extends State<AdminBillScreen>
       }
     }
     final discountPercent = _customerType == 'wholesaler'
-        ? double.tryParse(_discountPercent.text.trim())
+        ? parseAmountOrZero(_discountPercent.text)
         : 0.0;
     final paidAmount = _customerType == 'wholesaler'
-        ? double.tryParse(_paidAmount.text.trim())
+        ? parseAmountOrZero(_paidAmount.text)
         : 0.0;
     if (discountPercent == null ||
         !discountPercent.isFinite ||
@@ -527,7 +528,7 @@ class _AdminBillScreenState extends State<AdminBillScreen>
     }
     if (_customerType == 'wholesaler') {
       for (final controller in [_transportationCharge, _packingCharge]) {
-        final value = double.tryParse(controller.text.trim().isEmpty ? '0' : controller.text.trim());
+        final value = parseAmountOrZero(controller.text);
         if (value == null || !value.isFinite || value < 0) {
           _showValidation(controller, 'Enter a valid non-negative charge.');
           return;
@@ -1190,13 +1191,13 @@ class _AdminBillScreenState extends State<AdminBillScreen>
         height: STTokens.searchFieldHeight,
         child: TextField(
           controller: controller,
+          onTap: () => clearZeroAmount(controller),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           inputFormatters: [
             FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
           ],
           decoration: InputDecoration(
             labelText: label,
-            hintText: '0',
             prefixText: rupees ? '₹ ' : null,
             contentPadding:
                 const EdgeInsets.symmetric(horizontal: STTokens.space12),
